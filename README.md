@@ -1,6 +1,6 @@
 # Spatial Explorer
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23931415.svg)](https://doi.org/10.5281/zenodo.23931415)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23931414.svg)](https://doi.org/10.5281/zenodo.23931414)
 
 Open a geospatial file and see it on a map and in a table, query it with
 spatial SQL, style it, and export it, without opening a desktop GIS. One

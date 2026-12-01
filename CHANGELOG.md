@@ -9,9 +9,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-01
+
+The stable release of everything in the 1.3.0 pre-release (print text styles and Google Fonts, the three-place footer, dark panels and page background, pan and zoom on the print preview), plus the fix below. It is the stable release that 1.3.0 said would come as 1.4.0.
+
 ### Fixed
 
 - **A GeoPackage with an empty feature layer failed to open** with "No function matches the given name and argument types 'st_geomfromwkb(VARCHAR)'" (issue #7). The engine reads an empty layer through GDAL's SQLite driver, which gives a geometry column with no rows a text type, and the geometry decoder takes only binary. The column is now converted to binary first, so the file opens, and empty layers stay in the layer list and in SQL with no rows. A file now opens on its first layer that has features. Thanks to @darrylvil for reporting and diagnosing it (#6).
+
+### Changed
+
+- **The READMEs and `CITATION.cff` cite the project's permanent DOI** ([10.5281/zenodo.23931414](https://doi.org/10.5281/zenodo.23931414)), which always leads to the latest archived version, instead of the DOI of 1.2.0 alone.
 
 ## [1.3.0] - 2026-11-09 (pre-release)
 
