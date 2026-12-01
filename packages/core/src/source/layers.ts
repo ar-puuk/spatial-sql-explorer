@@ -60,13 +60,18 @@ export async function listLayers(conn: AsyncDuckDBConnection, path: string): Pro
   })
 }
 
-/** The layer to open: the requested one, else the first with geometry, else the first. */
+/**
+ * The layer to open: the requested one (even if empty), else the first with geometry and features, else the first with
+ * geometry, else the first. An unknown feature count counts as having features (issue 7: a file that lists an empty
+ * layer first opens on one with data; the empty one stays in the picker).
+ */
 export function activeLayerOf(layers: readonly FileLayer[], requested?: string): FileLayer | null {
   if (requested !== undefined) {
     const hit = layers.find((l) => l.name === requested)
     if (hit) return hit
   }
-  return layers.find((l) => l.geometryType !== null) ?? layers[0] ?? null
+  const spatial = layers.filter((l) => l.geometryType !== null)
+  return spatial.find((l) => l.featureCount !== 0) ?? spatial[0] ?? layers[0] ?? null
 }
 
 /** ST_Read of one layer of a registered file. */

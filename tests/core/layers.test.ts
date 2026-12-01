@@ -15,6 +15,16 @@ describe('activeLayerOf', () => {
     expect(activeLayerOf([L('a', null), L('b', null)])?.name).toBe('a')
     expect(activeLayerOf([])).toBeNull()
   })
+  it('issue 7: by default, a layer with features before an empty one; asked for, the empty one', () => {
+    const empty = { ...L('rivers', 'LineString'), featureCount: 0 }
+    const unknown = { ...L('trees', 'Point'), featureCount: null }
+    expect(activeLayerOf([empty, L('stations', 'Point')])?.name).toBe('stations')
+    expect(activeLayerOf([empty, L('stations', 'Point')], 'rivers')?.name).toBe('rivers')
+    // An unknown count may hold rows.
+    expect(activeLayerOf([empty, unknown])?.name).toBe('trees')
+    // Every layer with geometry empty: the first of them, still before a table without geometry.
+    expect(activeLayerOf([L('lookup', null), empty, { ...L('lakes', 'Polygon'), featureCount: 0 }])?.name).toBe('rivers')
+  })
 })
 
 describe('reading a layer', () => {

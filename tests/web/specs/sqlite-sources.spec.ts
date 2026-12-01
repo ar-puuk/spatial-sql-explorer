@@ -51,6 +51,30 @@ test('a GeoPackage with ids 1..N keeps the fast reader and gains its fid', async
   expect((await sql(page, 'DESCRIBE layer')).map((r) => r.column_name).filter((c) => /^fid/i.test(String(c)))).toEqual(['fid'])
 })
 
+// Issue 7: GDAL can't stream an empty GeoPackage layer here, and its SQLite driver types the geometry as text.
+test('a GeoPackage with an empty layer opens on the layer with features, and the empty one stays', async ({ page }) => {
+  await openFile(page, fixture('empty-layers.gpkg'), '?e2e=1')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(layerOptions(page)).toHaveCount(2)
+  await expect(layerPicker(page)).toHaveValue('stations')
+  await expect(statusBar(page)).toContainText('2 features')
+  expect(await sql(page, 'SELECT count(*) AS n FROM empty_layers.rivers')).toEqual([{ n: 0 }])
+  expect(Object.fromEntries((await sql(page, 'DESCRIBE empty_layers.rivers')).map((r) => [r.column_name, String(r.column_type)]))).toMatchObject({ geom: expect.stringMatching(/^GEOMETRY/) })
+
+  // Chosen, the empty layer opens with no rows.
+  await layerPicker(page).selectOption('rivers')
+  await expect(layerPicker(page)).toHaveValue('rivers')
+  // Switching reopens the file: wait for it.
+  await expect.poll(() => sql(page, 'SELECT count(*) AS n FROM layer').catch(() => null)).toEqual([{ n: 0 }])
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('a GeoPackage whose only layer is empty opens with no rows', async ({ page }) => {
+  await openFile(page, fixture('only-empty.gpkg'), '?e2e=1')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(await sql(page, 'SELECT count(*) AS n FROM layer')).toEqual([{ n: 0 }])
+})
+
 test('a SQLite network (Cube 7 shape): nodes keep n, links and attribute tables are layers', async ({ page }) => {
   await openFile(page, fixture('cube-network.sqlite'), '?e2e=1')
   const options = layerOptions(page)

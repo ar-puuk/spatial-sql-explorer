@@ -4,6 +4,8 @@
 //   mixed-types.geojson   points and polygons in one file (Shapefile per-type split)
 //   three-layers.gpkg     countries (polygons), "city points" (points), lookup_table (no geometry)
 //   two.gdb/              a 2-layer File Geodatabase (the "not supported" message)
+//   empty-layers.gpkg     an empty line layer listed before a 2-point layer (issue 7)
+//   only-empty.gpkg       one empty line layer (issue 7)
 //
 //   node scripts/fixtures-008.mjs
 //
@@ -130,6 +132,26 @@ if (!exists('gapped-ids.gpkg')) {
     for (const f of [zones, stops, notes]) fs.rmSync(f, { force: true })
   }
   console.log('wrote gapped-ids.gpkg')
+}
+
+// Issue 7: empty feature layers (GDAL's SQLite driver types their geometry as text).
+// `empty-layers.gpkg`: `rivers` (lines, no rows) listed first, then `stations` (2 points);
+// `only-empty.gpkg`: just `rivers`, empty.
+for (const [file, withStations] of [['empty-layers.gpkg', true], ['only-empty.gpkg', false]]) {
+  if (exists(file)) continue
+  const gpkg = path.join(dir, file)
+  const rivers = tmpGeoJson('rivers', [])
+  const stations = tmpGeoJson('stations', [
+    { type: 'Feature', properties: { name: 'North' }, geometry: { type: 'Point', coordinates: [-111.9, 40.7] } },
+    { type: 'Feature', properties: { name: 'South' }, geometry: { type: 'Point', coordinates: [-111.8, 40.6] } },
+  ])
+  try {
+    ogr2ogr(['-f', 'GPKG', gpkg, rivers, '-nln', 'rivers', '-nlt', 'LINESTRING', '-a_srs', 'EPSG:4326'])
+    if (withStations) ogr2ogr(['-f', 'GPKG', '-update', gpkg, stations, '-nln', 'stations', '-a_srs', 'EPSG:4326'])
+  } finally {
+    for (const f of [rivers, stations]) fs.rmSync(f, { force: true })
+  }
+  console.log(`wrote ${file}`)
 }
 
 if (!exists('cube-network.sqlite')) {
