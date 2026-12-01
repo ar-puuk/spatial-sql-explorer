@@ -55,4 +55,7 @@ describe('layer readers', () => {
     expect(sql).toContain('(SELECT r.* EXCLUDE ("geom"), TRY(ST_GeomFromWKB(')
     expect(sql).toContain(`) AS "geom" FROM ${reader} r)`)
   })
+  it('issue 7: the raw column is cast to BLOB (an empty layer comes back as text)', () => {
+    expect(layerReadSql({ reader, decodeGeometry: 'geom' })).toContain('CAST(r."geom" AS BLOB)')
+  })
 })

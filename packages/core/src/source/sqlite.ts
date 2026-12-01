@@ -58,11 +58,15 @@ export function stReadSql(path: string, layer: string, openOptions: readonly str
   return `ST_Read(${quoteLiteral(path)}, layer := ${quoteLiteral(layer)}${opts})`
 }
 
-/** A FROM-able relation for one layer: the reader's columns, the geometry decoded. */
+/**
+ * A FROM-able relation for one layer: the reader's columns, the geometry decoded. The raw column is cast to BLOB first:
+ * GDAL's SQLite driver types a geometry column it has no rows to sample (an empty layer) as text, and ST_GeomFromWKB
+ * takes only BLOB (issue 7). For a real blob the cast changes nothing.
+ */
 export function layerReadSql(r: LayerRead): string {
   if (!r.decodeGeometry) return r.reader
   const g = quoteIdent(r.decodeGeometry)
-  return `(SELECT r.* EXCLUDE (${g}), ${gpkgGeometrySql(`r.${g}`)} AS ${g} FROM ${r.reader} r)`
+  return `(SELECT r.* EXCLUDE (${g}), ${gpkgGeometrySql(`CAST(r.${g} AS BLOB)`)} AS ${g} FROM ${r.reader} r)`
 }
 
 /** SQLite, SpatiaLite and GeoPackage bookkeeping tables: never layers. */
