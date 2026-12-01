@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A GeoPackage with an empty feature layer failed to open** with "No function matches the given name and argument types 'st_geomfromwkb(VARCHAR)'" (issue #7). The engine reads an empty layer through GDAL's SQLite driver, which gives a geometry column with no rows a text type, and the geometry decoder takes only binary. The column is now converted to binary first, so the file opens, and empty layers stay in the layer list and in SQL with no rows. A file now opens on its first layer that has features. Thanks to @darrylvil for reporting and diagnosing it (#6).
+
 ## [1.3.0] - 2026-11-09 (pre-release)
 
 A pre-release (odd minor version, published with the Marketplace and Open VSX pre-release flag): a much more capable print layout, with text styles and Google Fonts, a three-place footer, dark panels and a page background, and pan and zoom on the preview. The stable release follows as 1.4.0 once it has had use.
