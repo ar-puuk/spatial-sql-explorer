@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A clearer notice for invalid geometries** (issue #9). It now reads, for example, "8 invalid geometries repaired, 2 could not be repaired and are not drawn.", and rows with no geometry at all are counted on their own ("1 row has no geometry and is not drawn."). A **Details** link lists the affected rows: row number, what became of it (repaired, could not be repaired, no geometry) and its first attribute columns.
+
 ## [1.3.2] - 2026-12-09
 
 ### Fixed

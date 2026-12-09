@@ -19,8 +19,8 @@ import { formatFromFileName, readModeFor, testOverrides } from './source/readMod
 import { epsgFrom, extentToWgs84, parquetFacts } from './source/facts.js'
 import { internalLayerViewSql, publicLayerViewSql, visibleColumns } from './source/layerSql.js'
 import { reprojectToWgs84Sql, resolveCrsInfo } from './crs.js'
-import type { Bbox, DatasetFacts, Layer, OpenPhase, QueryableTable, ReadModeKind, SpatialIndexKind } from './models.js'
-import { QuerySession, SOURCE_TABLE, type LayerViewInfo } from './query/session.js'
+import type { Bbox, DatasetFacts, GeometryIssueCounts, Layer, OpenPhase, QueryableTable, ReadModeKind, SpatialIndexKind } from './models.js'
+import { QuerySession, SOURCE_TABLE, ISSUES_TABLE, type LayerViewInfo } from './query/session.js'
 import { geometryTypeOf, QueryCancelledError, quoteIdent, singleRow, streamRows } from './query/util.js'
 import { listGeoPackageLayers, planSqliteSource } from './source/sqlite.js'
 import { fileSqlNames, RESERVED_NAMES_SQL, type FileSqlNames } from './sql/names.js'
@@ -642,8 +642,8 @@ interface OpenedTable {
   spatialIndex: SpatialIndexKind
   /** Rows with missing or invalid geometry, when known (null: not scanned). */
   invalid: number | null
-  /** Issue 9: invalid geometries repaired when the file opened (whole-read formats). */
-  repaired?: number
+  /** Issue 9: what became of the rows with a geometry problem when the file opened (whole-read formats). */
+  geometryIssues?: GeometryIssueCounts
 }
 
 function factsOf(table: QueryableTable, opened: OpenedTable, readMode: ReadModeKind, fallback: string | null): DatasetFacts {
@@ -651,7 +651,7 @@ function factsOf(table: QueryableTable, opened: OpenedTable, readMode: ReadModeK
     rows: table.totals.rows,
     rowsEstimated: false,
     invalid: opened.invalid,
-    repaired: opened.repaired,
+    ...(opened.geometryIssues ? { repaired: opened.geometryIssues.repaired, unrepairable: opened.geometryIssues.unrepairable, noGeometry: opened.geometryIssues.noGeometry } : {}),
     extent: table.extent,
     crs: table.crs,
     crsAssumed: table.crsAssumed,
@@ -797,13 +797,19 @@ async function openWhole(ctx: ModeContext, strategy: ReadStrategy): Promise<Open
   const attrList = `${attrs.map(quoteIdent).join(', ')}${attrs.length ? ', ' : ''}`
   await conn.query(
     `CREATE OR REPLACE TABLE ${SOURCE_TABLE} AS SELECT *, ST_XMin(${g0}) AS __se_xmin, ST_YMin(${g0}) AS __se_ymin, ST_XMax(${g0}) AS __se_xmax, ST_YMax(${g0}) AS __se_ymax
-     FROM (SELECT ${attrList}CASE WHEN __se_fix THEN __se_g1 ELSE __se_g0 END AS ${g0}, __se_fix, __se_rowid
+     FROM (SELECT ${attrList}CASE WHEN __se_fix THEN __se_g1 ELSE __se_g0 END AS ${g0}, __se_rowid,
+         CASE WHEN __se_g0 IS NULL THEN 'none' WHEN __se_ok0 THEN NULL WHEN __se_fix THEN 'repaired' ELSE 'unrepairable' END AS __se_status
        FROM (SELECT *, (__se_g1 IS NOT NULL AND coalesce(TRY(ST_IsValid(__se_g1)), false) AND NOT ST_IsEmpty(__se_g1) AND ST_Dimension(__se_g1) = ST_Dimension(__se_g0)) AS __se_fix
-         FROM (SELECT *, CASE WHEN __se_g0 IS NOT NULL AND NOT coalesce(TRY(ST_IsValid(__se_g0)), false) THEN TRY(ST_MakeValid(__se_g0)) END AS __se_g1
-           FROM (SELECT ${attrList}${read.geomExpr} AS __se_g0, rowid AS __se_rowid FROM ${read.fromExpr}))))`
+         FROM (SELECT *, CASE WHEN __se_g0 IS NOT NULL AND NOT __se_ok0 THEN TRY(ST_MakeValid(__se_g0)) END AS __se_g1
+           FROM (SELECT *, (__se_g0 IS NOT NULL AND coalesce(TRY(ST_IsValid(__se_g0)), false)) AS __se_ok0
+             FROM (SELECT ${attrList}${read.geomExpr} AS __se_g0, rowid AS __se_rowid FROM ${read.fromExpr})))))`
   )
-  const repaired = Number((await singleRow<{ n: bigint | number }>(conn, `SELECT count(*) FILTER (WHERE __se_fix) AS n FROM ${SOURCE_TABLE}`, ctx.isCancelled)).n)
-  await conn.query(`ALTER TABLE ${SOURCE_TABLE} DROP COLUMN __se_fix`)
+  // The rows that had a problem and what became of them (the notice's Details), kept apart from the data.
+  await conn.query(`CREATE OR REPLACE TABLE ${ISSUES_TABLE} AS SELECT __se_rowid, __se_status AS status FROM ${SOURCE_TABLE} WHERE __se_status IS NOT NULL`)
+  await conn.query(`ALTER TABLE ${SOURCE_TABLE} DROP COLUMN __se_status`)
+  const issueCounts = await conn.query(`SELECT status, count(*) AS n FROM ${ISSUES_TABLE} GROUP BY status`)
+  const byStatus = new Map<string, number>(issueCounts.toArray().map((r: { status: string; n: bigint | number }) => [r.status, Number(r.n)]))
+  const geometryIssues = { repaired: byStatus.get('repaired') ?? 0, unrepairable: byStatus.get('unrepairable') ?? 0, noGeometry: byStatus.get('none') ?? 0 }
   await conn.query(`DROP TABLE IF EXISTS ${RAW_TABLE}`)
   ctx.checkCancelled()
   const src = { kind: 'table' as const, table: SOURCE_TABLE, attrs, geomExpr: g0, geomName }
@@ -852,7 +858,7 @@ async function openWhole(ctx: ModeContext, strategy: ReadStrategy): Promise<Open
     sourceExtent: box(stats.sx0, stats.sy0, stats.sx1, stats.sy1),
     geometryType: geometryTypeOf(stats.gtypes),
   }
-  return { table, spatialIndex: 'built', invalid: rows - features, repaired, view: { index: 'columns', geom: quoteIdent(geomName), attrs: attrs.filter((a) => !isGeometryColumn(table, a)) } }
+  return { table, spatialIndex: 'built', invalid: rows - features, geometryIssues, view: { index: 'columns', geom: quoteIdent(geomName), attrs: attrs.filter((a) => !isGeometryColumn(table, a)) } }
 }
 
 /** Other geometry columns stay out of map attributes (they're shown as text in the table). */
