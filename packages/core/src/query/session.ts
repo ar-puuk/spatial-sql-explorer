@@ -49,7 +49,7 @@ import { checkExpression, expressionTypeSql, expressionValueSql, ruleCountsSql, 
 import type { RuleSuggestions } from '../style/edit.js'
 import { resolveResultCrs } from './resultCrs.js'
 import { loadCatalog } from './catalog.js'
-import type { Bbox, CatalogSnapshot, GeometryType } from '../models.js'
+import type { Bbox, CatalogSnapshot, GeometryIssueRow, GeometryType } from '../models.js'
 import { isTemporalType, QueryCancelledError, quoteIdent, sanitizeAttributes, singleRow, streamRows } from './util.js'
 import { filtersToSql, parseFilter, type ColumnFilter } from './filters.js'
 import { selectionExtentSqlFor, selectionPredicate, selectionTableSql, type Selection } from './selection.js'
@@ -250,6 +250,8 @@ function toViewFeature(row: Record<string, unknown>): Feature {
 
 /** Internal objects every viewer creates: hidden from users and protected from DDL. */
 export const SOURCE_TABLE = '__se_source'
+/** Issue 9: the rows of the open file that had a geometry problem, with what became of them. */
+export const ISSUES_TABLE = '__se_geom_issues'
 
 /** Spec 013: the layers of a geodatabase read on demand (SQL name by layer name), and how to read one. */
 export interface LazyLayers {
@@ -1690,6 +1692,37 @@ export class QuerySession {
   /** Called once by openFile: how views reach `layer`. */
   setLayerView(info: LayerViewInfo): void {
     this.layerView = info
+  }
+
+  /**
+   * Issue 9, the notice's Details: the rows of the open file whose geometry was repaired, could not be repaired or
+   * is missing, with their first attribute columns. At most `limit` rows; `total` is all of them.
+   */
+  async geometryIssues(limit = 200): Promise<{ rows: GeometryIssueRow[]; total: number }> {
+    return this.exclusive(async (isCancelled) => {
+      const lv = this.layerView
+      if (!lv) return { rows: [], total: 0 }
+      const shown = lv.attrs.slice(0, 3)
+      const cols = shown.map((a, i) => `CAST(l.${quoteIdent(a)} AS VARCHAR) AS __se_v${i}`)
+      const rows: GeometryIssueRow[] = []
+      await streamRows(
+        this.conn,
+        `SELECT i.__se_rowid AS __se_row, i.status${cols.length ? ', ' : ''}${cols.join(', ')}
+         FROM ${ISSUES_TABLE} i JOIN ${INTERNAL_LAYER} l ON l.__se_rowid = i.__se_rowid ORDER BY i.__se_rowid LIMIT ${Math.max(1, Math.floor(limit))}`,
+        isCancelled,
+        (batch) => {
+          for (const r of batch) {
+            rows.push({
+              row: Number(r.__se_row) + 1,
+              status: r.status as GeometryIssueRow['status'],
+              values: shown.map((column, i) => ({ column, value: r[`__se_v${i}`] === null || r[`__se_v${i}`] === undefined ? '' : String(r[`__se_v${i}`]) })),
+            })
+          }
+        }
+      )
+      const counted = await singleRow<{ n: number | bigint }>(this.conn, `SELECT count(*) AS n FROM ${ISSUES_TABLE}`, isCancelled)
+      return { rows, total: Number(counted.n) }
+    })
   }
 
   /** The relation the map draws: `layer`, or the last query's result with hidden columns added. */

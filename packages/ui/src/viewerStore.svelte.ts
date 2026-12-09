@@ -101,7 +101,7 @@ import {
   type ColumnFilter,
   type Selection,
 } from '@spatial-explorer/core'
-import { type RasterFacts, capabilitiesFor, defaultRasterStyle, isRasterName, isRasterQml, pixelText, placeholderLayer, rasterEngineNote, rasterQmlNotes, rasterStyleFromQml, rasterStyleToQml, sanitizeRasterStyle, type Capabilities, type DemEncoding, type LayerKind, type PixelReading, type RasterStyle } from '@spatial-explorer/core'
+import { type GeometryIssueRow, type RasterFacts, capabilitiesFor, defaultRasterStyle, isRasterName, isRasterQml, pixelText, placeholderLayer, rasterEngineNote, rasterQmlNotes, rasterStyleFromQml, rasterStyleToQml, sanitizeRasterStyle, type Capabilities, type DemEncoding, type LayerKind, type PixelReading, type RasterStyle } from '@spatial-explorer/core'
 import { openRaster, type OpenedRaster } from './raster/rasterSource.js'
 import { createPixelProbe } from './raster/pixel.js'
 import { colormapColors } from './raster/engine.js'
@@ -371,6 +371,8 @@ export interface ViewerStore {
   printFeatureGeometry(rowId: number): Promise<GeoJSON.Feature | null>
   /** Spec 016: what a data block shows, from the displayed rows. */
   printBlock(spec: BlockSpec): Promise<TableBlockResult | GroupRow[] | LineBlockResult | null>
+  /** Issue 9: the rows of the open file whose geometry was repaired, could not be, or is missing (the notice's Details). */
+  geometryIssues(): Promise<{ rows: GeometryIssueRow[]; total: number }>
   /** Spec 016: saves a page through the host (VS Code: a save dialog next to the data; web: a download). */
   savePrintFile(name: string, bytes: Uint8Array): Promise<{ saved: boolean; location?: string }>
   /** Spec 016: the composer's settings, remembered through HostAdapter.saveState('printLayout'). */
@@ -2649,6 +2651,14 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       if (!qs) return null
       const f = await retryWhenBusy(qs, () => qs.featureById(rowId)).catch(() => null)
       return f?.geometry ? { type: 'Feature', properties: {}, geometry: f.geometry } : null
+    },
+    async geometryIssues() {
+      const qs = querySession
+      if (!qs) return { rows: [], total: 0 }
+      return retryWhenBusy(qs, () => qs.geometryIssues()).catch((err) => {
+        console.warn('[geometry] the rows with geometry problems could not be listed:', err)
+        return { rows: [], total: 0 }
+      })
     },
     async printBlock(spec) {
       const qs = querySession

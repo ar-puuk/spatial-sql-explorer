@@ -484,7 +484,13 @@
     </div>
   {/if}
   {#if layer}
-    <LayerWarningBanner invalidGeometryCount={layer.invalidGeometryCount} repairedCount={layer.facts?.repaired ?? 0} />
+    <LayerWarningBanner
+      invalidGeometryCount={layer.invalidGeometryCount}
+      issues={layer.facts && layer.facts.repaired !== undefined && layer.invalidGeometryCount === (layer.facts.unrepairable ?? 0) + (layer.facts.noGeometry ?? 0)
+        ? { repaired: layer.facts.repaired, unrepairable: layer.facts.unrepairable ?? 0, noGeometry: layer.facts.noGeometry ?? 0 }
+        : null}
+      loadIssues={() => store.geometryIssues()}
+    />
   {/if}
 
   <div class="workbench">

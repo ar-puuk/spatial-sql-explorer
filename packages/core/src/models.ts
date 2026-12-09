@@ -96,6 +96,21 @@ export type ReadModeKind = 'partial' | 'whole' | 'tiles'
 /** Where map views get feature bounding boxes. */
 export type SpatialIndexKind = 'covering' | 'built' | 'building' | 'file' | 'rtree' | 'none'
 
+/** Issue 9: what became of the rows whose geometry was missing or invalid on open. */
+export interface GeometryIssueCounts {
+  repaired: number
+  unrepairable: number
+  noGeometry: number
+}
+
+/** One row of the notice's Details (issue 9). `row` is its place in the table (1-based). */
+export interface GeometryIssueRow {
+  row: number
+  status: 'repaired' | 'unrepairable' | 'none'
+  /** The first few attribute columns, as text, to recognize the feature. */
+  values: Array<{ column: string; value: string }>
+}
+
 /** Whole-file facts shown at once (FR-001). */
 export interface DatasetFacts {
   /**
@@ -113,8 +128,10 @@ export interface DatasetFacts {
   rowsEstimated: boolean
   /** Rows with missing or invalid geometry, when known without a full scan (null = unknown). */
   invalid: number | null
-  /** Invalid geometries repaired on open (issue 9); 0 or absent when none, or not applicable. */
+  /** Issue 9, whole-read formats: invalid geometries repaired on open, invalid ones that could not be, and rows with no geometry at all. */
   repaired?: number
+  unrepairable?: number
+  noGeometry?: number
   extent: Bbox | null
   crs: CrsInfo
   crsAssumed: boolean
