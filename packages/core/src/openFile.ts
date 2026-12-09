@@ -642,6 +642,8 @@ interface OpenedTable {
   spatialIndex: SpatialIndexKind
   /** Rows with missing or invalid geometry, when known (null: not scanned). */
   invalid: number | null
+  /** Issue 9: invalid geometries repaired when the file opened (whole-read formats). */
+  repaired?: number
 }
 
 function factsOf(table: QueryableTable, opened: OpenedTable, readMode: ReadModeKind, fallback: string | null): DatasetFacts {
@@ -649,6 +651,7 @@ function factsOf(table: QueryableTable, opened: OpenedTable, readMode: ReadModeK
     rows: table.totals.rows,
     rowsEstimated: false,
     invalid: opened.invalid,
+    repaired: opened.repaired,
     extent: table.extent,
     crs: table.crs,
     crsAssumed: table.crsAssumed,
@@ -788,10 +791,19 @@ async function openWhole(ctx: ModeContext, strategy: ReadStrategy): Promise<Open
   // over 1M polygons in the WASM build, the same as an R-tree, without its
   // build time or memory (research.md US4 outcomes).
   const g0 = quoteIdent(geomName)
+  // Issue 9: an invalid geometry is repaired (ST_MakeValid) when that keeps its dimension and gives a valid,
+  // non-empty shape; otherwise it is left as read and skipped on the map. TRY: a geometry the engine cannot even
+  // test counts as unfixable instead of failing the whole open.
+  const attrList = `${attrs.map(quoteIdent).join(', ')}${attrs.length ? ', ' : ''}`
   await conn.query(
     `CREATE OR REPLACE TABLE ${SOURCE_TABLE} AS SELECT *, ST_XMin(${g0}) AS __se_xmin, ST_YMin(${g0}) AS __se_ymin, ST_XMax(${g0}) AS __se_xmax, ST_YMax(${g0}) AS __se_ymax
-     FROM (SELECT ${attrs.map(quoteIdent).join(', ')}${attrs.length ? ', ' : ''}${read.geomExpr} AS ${g0}, rowid AS __se_rowid FROM ${read.fromExpr})`
+     FROM (SELECT ${attrList}CASE WHEN __se_fix THEN __se_g1 ELSE __se_g0 END AS ${g0}, __se_fix, __se_rowid
+       FROM (SELECT *, (__se_g1 IS NOT NULL AND coalesce(TRY(ST_IsValid(__se_g1)), false) AND NOT ST_IsEmpty(__se_g1) AND ST_Dimension(__se_g1) = ST_Dimension(__se_g0)) AS __se_fix
+         FROM (SELECT *, CASE WHEN __se_g0 IS NOT NULL AND NOT coalesce(TRY(ST_IsValid(__se_g0)), false) THEN TRY(ST_MakeValid(__se_g0)) END AS __se_g1
+           FROM (SELECT ${attrList}${read.geomExpr} AS __se_g0, rowid AS __se_rowid FROM ${read.fromExpr}))))`
   )
+  const repaired = Number((await singleRow<{ n: bigint | number }>(conn, `SELECT count(*) FILTER (WHERE __se_fix) AS n FROM ${SOURCE_TABLE}`, ctx.isCancelled)).n)
+  await conn.query(`ALTER TABLE ${SOURCE_TABLE} DROP COLUMN __se_fix`)
   await conn.query(`DROP TABLE IF EXISTS ${RAW_TABLE}`)
   ctx.checkCancelled()
   const src = { kind: 'table' as const, table: SOURCE_TABLE, attrs, geomExpr: g0, geomName }
@@ -819,7 +831,7 @@ async function openWhole(ctx: ModeContext, strategy: ReadStrategy): Promise<Open
        max(ST_XMax(w)) FILTER (WHERE ok) AS wx1, max(ST_YMax(w)) FILTER (WHERE ok) AS wy1,
        list(DISTINCT ST_GeometryType(${g})::VARCHAR) FILTER (WHERE ok) AS gtypes
      FROM (SELECT ${g}, CASE WHEN ok THEN ${wgs} END AS w, ok
-           FROM (SELECT ${g}, (${g} IS NOT NULL AND ST_IsValid(${g})) AS ok FROM layer))`,
+           FROM (SELECT ${g}, (${g} IS NOT NULL AND coalesce(TRY(ST_IsValid(${g})), false)) AS ok FROM layer))`,
     ctx.isCancelled
   )
   const box = (a: number | null, b: number | null, c: number | null, d: number | null): Bbox | null =>
@@ -840,7 +852,7 @@ async function openWhole(ctx: ModeContext, strategy: ReadStrategy): Promise<Open
     sourceExtent: box(stats.sx0, stats.sy0, stats.sx1, stats.sy1),
     geometryType: geometryTypeOf(stats.gtypes),
   }
-  return { table, spatialIndex: 'built', invalid: rows - features, view: { index: 'columns', geom: quoteIdent(geomName), attrs: attrs.filter((a) => !isGeometryColumn(table, a)) } }
+  return { table, spatialIndex: 'built', invalid: rows - features, repaired, view: { index: 'columns', geom: quoteIdent(geomName), attrs: attrs.filter((a) => !isGeometryColumn(table, a)) } }
 }
 
 /** Other geometry columns stay out of map attributes (they're shown as text in the table). */

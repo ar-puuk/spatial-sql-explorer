@@ -6,17 +6,27 @@
 
   interface Props {
     invalidGeometryCount: number
+    /** Geometries repaired when the file opened (issue 9). */
+    repairedCount?: number
   }
-  let { invalidGeometryCount }: Props = $props()
+  let { invalidGeometryCount, repairedCount = 0 }: Props = $props()
+  const nf = new Intl.NumberFormat()
+  let summary = $derived(
+    [
+      repairedCount > 0 ? `${nf.format(repairedCount)} ${repairedCount === 1 ? 'geometry' : 'geometries'} fixed` : '',
+      invalidGeometryCount > 0 ? `${nf.format(invalidGeometryCount)} skipped` : ''
+    ]
+      .filter(Boolean)
+      .join(', ') + (invalidGeometryCount > 0 ? '. Skipped rows stay in the table, not on the map.' : '.')
+  )
   let dismissed = $state(false)
 </script>
 
-{#if invalidGeometryCount > 0 && !dismissed}
+{#if (invalidGeometryCount > 0 || repairedCount > 0) && !dismissed}
   <div class="notice" role="status">
     <Icon name="warning" />
     <span class="message">
-      {invalidGeometryCount.toLocaleString()}
-      {invalidGeometryCount === 1 ? 'row has' : 'rows have'} no usable geometry. {invalidGeometryCount === 1 ? 'It is' : 'They are'} in the table, not on the map.
+      {summary}
     </span>
     <button type="button" aria-label="Dismiss" onclick={() => (dismissed = true)}><Icon name="close" size={14} /></button>
   </div>

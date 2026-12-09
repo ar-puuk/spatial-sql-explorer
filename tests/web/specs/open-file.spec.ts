@@ -28,7 +28,7 @@ test('opening a real file renders the map and table with matching rows', async (
   // Spec 002 amendment: the row with invalid geometry is listed in the table
   // (180 rows + 1 header row) and left off the map (179 mapped).
   await expect(page.getByRole('grid', { name: 'Attribute table' })).toHaveAttribute('aria-rowcount', '181')
-  await expect(page.locator('.drawer-header .count')).toHaveText('180 rows · 179 mapped')
+  await expect(page.locator('.drawer-header .count')).toHaveText('180 features')
   const rendered = await page.locator('.attribute-table table tbody tr:not(.spacer)').count()
   expect(rendered).toBeGreaterThan(0)
   expect(rendered).toBeLessThan(179)

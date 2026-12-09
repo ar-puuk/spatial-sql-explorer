@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Files with invalid geometries opened with nothing on the map** (issue #9). Invalid geometries (self-intersecting rings, for example) are now repaired when the file opens, and a geometry that cannot be repaired is skipped (its row stays in the table). A closable notice over the map says how many were fixed and how many skipped, e.g. "10 geometries fixed, 2 skipped". Large Parquet files read in parts are not repaired. Repairing very detailed polygons takes time in the browser engine (about 70 seconds for ten polygons with 450,000 vertices in total).
+
 ## [1.3.1] - 2026-12-01
 
 The stable release of everything in the 1.3.0 pre-release (print text styles and Google Fonts, the three-place footer, dark panels and page background, pan and zoom on the print preview), plus the fix below. It is the stable release that 1.3.0 said would come as 1.4.0.

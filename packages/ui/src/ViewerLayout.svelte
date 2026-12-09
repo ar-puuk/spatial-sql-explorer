@@ -484,7 +484,7 @@
     </div>
   {/if}
   {#if layer}
-    <LayerWarningBanner invalidGeometryCount={layer.invalidGeometryCount} />
+    <LayerWarningBanner invalidGeometryCount={layer.invalidGeometryCount} repairedCount={layer.facts?.repaired ?? 0} />
   {/if}
 
   <div class="workbench">
