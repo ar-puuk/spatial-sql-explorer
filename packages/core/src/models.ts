@@ -113,6 +113,8 @@ export interface DatasetFacts {
   rowsEstimated: boolean
   /** Rows with missing or invalid geometry, when known without a full scan (null = unknown). */
   invalid: number | null
+  /** Invalid geometries repaired on open (issue 9); 0 or absent when none, or not applicable. */
+  repaired?: number
   extent: Bbox | null
   crs: CrsInfo
   crsAssumed: boolean
