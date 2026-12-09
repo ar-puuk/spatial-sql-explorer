@@ -1,6 +1,6 @@
 {
   "name": "@spatial-explorer/tests-vscode-ext",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "private": true,
   "scripts": {
     "pretest": "cd ../../apps/vscode-ext && npm run build && cd ../../tests/vscode-ext && tsc -p ./tsconfig.json",
