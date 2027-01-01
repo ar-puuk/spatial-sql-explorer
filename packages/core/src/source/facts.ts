@@ -10,14 +10,116 @@ import { quoteIdent, singleRow } from '../query/util.js'
 
 const literal = (s: string): string => `'${s.replace(/'/g, "''")}'`
 
+/** What a CRS description says: its own EPSG code, or only a name. */
+export interface DescribedCrs {
+  srid: number | null
+  /** The name of a CRS that has no EPSG code of its own (a custom projection), or null. */
+  unnumbered: string | null
+}
+
+const NOT_DESCRIBED: DescribedCrs = { srid: null, unnumbered: null }
+const numbered = (authority: unknown, code: unknown): number | null => {
+  if (/^EPSG$/i.test(String(authority)) && /^\d{4,6}$/.test(String(code))) return Number(code)
+  // OGC:CRS84 is WGS84 as longitude, latitude: the order every geometry here has.
+  return /^OGC$/i.test(String(authority)) && /^CRS84$/i.test(String(code)) ? 4326 : null
+}
+
+interface ProjJson {
+  type?: unknown
+  name?: unknown
+  id?: { authority?: unknown; code?: unknown }
+  ids?: Array<{ authority?: unknown; code?: unknown }>
+  components?: ProjJson[]
+  source_crs?: ProjJson
+}
+
+function fromProjJson(crs: ProjJson): DescribedCrs {
+  const srid = [crs.id, ...(Array.isArray(crs.ids) ? crs.ids : [])].map((id) => numbered(id?.authority, id?.code)).find((n) => n !== null) ?? null
+  if (srid !== null) return { srid, unnumbered: null }
+  // A compound CRS is placed by its horizontal part, a bound one by the CRS it wraps.
+  const inner = crs.components?.[0] ?? crs.source_crs
+  if (inner && typeof inner === 'object') return fromProjJson(inner)
+  // Longitude and latitude on another datum: drawn as WGS84 it is at most a couple of hundred meters off, and said to be assumed.
+  if (crs.type === 'GeographicCRS' || crs.type === 'GeodeticCRS') return NOT_DESCRIBED
+  return { srid: null, unnumbered: typeof crs.name === 'string' && crs.name ? crs.name : 'unnamed' }
+}
+
+/** The direct members of a WKT node, `KEYWORD[a,B[...],C[...]]`. */
+function wktMembers(node: string): string[] {
+  const open = node.indexOf('[')
+  const out: string[] = []
+  let depth = 0
+  let quoted = false
+  let from = open + 1
+  for (let i = open; i < node.length; i++) {
+    const c = node[i]
+    if (c === '"') quoted = !quoted
+    if (quoted) continue
+    if (c === '[') depth++
+    else if (c === ']') depth--
+    if ((c === ',' && depth === 1) || (c === ']' && depth === 0)) {
+      out.push(node.slice(from, i).trim())
+      from = i + 1
+      if (depth === 0) break
+    }
+  }
+  return out
+}
+
+function fromWkt(node: string): DescribedCrs {
+  const members = wktMembers(node)
+  for (const m of members) {
+    const id = /^(?:AUTHORITY|ID)\s*\[\s*"([^"]+)"\s*,\s*"?([\w.]+)"?/i.exec(m)
+    const srid = id ? numbered(id[1], id[2]) : null
+    if (srid !== null) return { srid, unnumbered: null }
+  }
+  const inner = /^(COMPD_CS|COMPOUNDCRS|BOUNDCRS|SOURCECRS)\b/i.test(node) ? members.find((m) => /^[A-Z_]+\s*\[/i.test(m)) : undefined
+  if (inner) return fromWkt(inner)
+  if (/^(GEOGCS|GEOGCRS|GEODCRS|GEODETICCRS|GEOGRAPHICCRS)\b/i.test(node)) return NOT_DESCRIBED
+  return { srid: null, unnumbered: members[0]?.replace(/^"|"$/g, '') || 'unnamed' }
+}
+
 /**
- * `EPSG:<code>` from a DuckDB GEOMETRY type (`GEOMETRY('EPSG:4326')`) or a PROJJSON `id`.
- * OGC:CRS84 (WGS84 lon/lat, which DuckDB 1.5 types GeoParquet's default CRS as) is 4326 here.
+ * The CRS a file describes, from PROJJSON (an object or its text), WKT, `EPSG:<code>`, or a DuckDB type
+ * (`GEOMETRY('EPSG:4326')`). Only the CRS's own id counts: a custom projection also names the EPSG codes of its base
+ * CRS, its method and its units, and taking one of those would draw the layer in the wrong place.
  */
-export function epsgFrom(text: string | null | undefined): number | null {
-  const m = /EPSG[:"\s,]*(?:code"?\s*:\s*)?(\d{4,6})/i.exec(text ?? '')
-  if (m) return Number(m[1])
-  return /\bCRS:?84\b|"code"\s*:\s*"CRS84"/i.test(text ?? '') ? 4326 : null
+export function describeCrs(crs: unknown): DescribedCrs {
+  if (crs && typeof crs === 'object') return fromProjJson(crs as ProjJson)
+  if (typeof crs !== 'string') return NOT_DESCRIBED
+  const typed = /^\s*GEOMETRY\s*(?:\(\s*'([\s\S]*)'\s*\))?\s*$/i.exec(crs)
+  const text = (typed ? (typed[1] ?? '').replace(/''/g, "'") : crs).trim()
+  if (!text) return NOT_DESCRIBED
+  const code = /^(?:urn:ogc:def:crs:)?(EPSG|OGC):(?:[\d.]*:)?(\w+)$/i.exec(text)
+  if (code) {
+    const srid = numbered(code[1], code[2])
+    return { srid, unnumbered: srid === null ? text : null }
+  }
+  if (text.startsWith('{')) {
+    try {
+      return fromProjJson(JSON.parse(text) as ProjJson)
+    } catch {
+      return { srid: null, unnumbered: 'unnamed' }
+    }
+  }
+  return /^[A-Z_0-9]+\s*\[/i.test(text) ? fromWkt(text) : { srid: null, unnumbered: text }
+}
+
+/** The EPSG code of a described CRS (see `describeCrs`), or null. */
+export const epsgFrom = (crs: unknown): number | null => describeCrs(crs).srid
+
+/** What a GeoParquet column's `crs` says: absent means OGC:CRS84 (stated, not assumed), null means unknown. */
+export const geoParquetCrs = (crs: unknown): DescribedCrs => (crs === undefined ? { srid: 4326, unnumbered: null } : describeCrs(crs))
+
+/** Said over the map when a file's CRS can't be looked up by an EPSG code. */
+export const unnumberedCrsNotice = (name: string): string =>
+  `This file's coordinate system (${name}) has no EPSG code, so the layer can't be placed correctly: its coordinates are drawn as if they were longitude and latitude. Save it in a coordinate system with an EPSG code to see it in the right place.`
+
+/** Four finite corners from GeoParquet's `bbox` (2D or 3D), or null: it is the file's own text, and goes into SQL. */
+export function metadataBbox(bbox: unknown): Bbox | null {
+  if (!Array.isArray(bbox) || (bbox.length !== 4 && bbox.length !== 6) || !bbox.every((v) => typeof v === 'number' && Number.isFinite(v))) return null
+  const b = bbox as number[]
+  return b.length === 6 ? [b[0], b[1], b[3], b[4]] : [b[0], b[1], b[2], b[3]]
 }
 
 export interface ParquetFacts {
@@ -28,6 +130,8 @@ export interface ParquetFacts {
   /** SQL yielding a GEOMETRY in the source CRS. */
   geomExpr: string
   srid: number | null
+  /** The name of a CRS without an EPSG code, or null. */
+  unnumberedCrs: string | null
   /** The bbox covering struct column (GeoParquet 1.1 `covering.bbox`, or a struct named `bbox`), or null. */
   covering: string | null
   /** In the source CRS, from the `geo` metadata or the covering column's statistics. */
@@ -38,7 +142,7 @@ export interface ParquetFacts {
 
 interface GeoMetadata {
   primary_column?: string
-  columns?: Record<string, { crs?: unknown; bbox?: number[]; geometry_types?: string[]; covering?: { bbox?: Record<string, string[]> } }>
+  columns?: Record<string, { crs?: unknown; bbox?: unknown; geometry_types?: string[]; covering?: { bbox?: Record<string, string[]> } }>
 }
 
 const STRUCT_BBOX = /^STRUCT\(.*\bxmin\b.*\bymin\b.*\bxmax\b.*\bymax\b.*\)$/i
@@ -68,18 +172,17 @@ export async function parquetFacts(conn: AsyncDuckDBConnection, path: string, is
     columns.find((c) => c.name.toLowerCase() === 'geometry' || c.name.toLowerCase() === 'geom')
   if (!pick) throw new Error('This Parquet file has no geometry column (no GeoParquet metadata, GEOMETRY column, or WKB "geometry" column).')
   const meta = geo?.columns?.[pick.name]
-  // GeoParquet: an absent crs means OGC:CRS84 (WGS84 lon/lat), stated, not assumed.
-  const metaSrid = !geo ? undefined : meta?.crs === undefined ? 4326 : meta.crs === null ? null : epsgFrom(JSON.stringify((meta.crs as { id?: unknown }).id ?? meta.crs))
+  const stated = geo ? geoParquetCrs(meta?.crs) : NOT_DESCRIBED
   const col = quoteIdent(pick.name)
   let geomExpr: string
   let srid: number | null
   if (pick.type.toUpperCase().startsWith('GEOMETRY')) {
     // Current DuckDB decodes GeoParquet geometry to GEOMETRY (typed with its CRS).
     geomExpr = col
-    srid = epsgFrom(pick.type) ?? metaSrid ?? null
+    srid = epsgFrom(pick.type) ?? stated.srid
   } else if (pick.type.toUpperCase() === 'BLOB') {
     geomExpr = `ST_GeomFromWKB(${col})`
-    srid = metaSrid ?? null
+    srid = stated.srid
   } else {
     throw new Error(`The Parquet column "${pick.name}" (${pick.type}) is not a geometry or WKB column.`)
   }
@@ -91,12 +194,8 @@ export async function parquetFacts(conn: AsyncDuckDBConnection, path: string, is
     columns.find((c) => c.name.toLowerCase() === 'bbox' && STRUCT_BBOX.test(c.type.replace(/\s+/g, ' ')))?.name ??
     null
 
-  let sourceExtent: Bbox | null = null
-  if (meta?.bbox && meta.bbox.length >= 4) {
-    const b = meta.bbox
-    // 2D: [xmin, ymin, xmax, ymax]; 3D: [xmin, ymin, zmin, xmax, ymax, zmax].
-    sourceExtent = b.length >= 6 ? [b[0], b[1], b[3], b[4]] : [b[0], b[1], b[2], b[3]]
-  } else if (covering) {
+  let sourceExtent = metadataBbox(meta?.bbox)
+  if (!sourceExtent && covering) {
     // Row-group statistics answer these without reading the data.
     const c = quoteIdent(covering)
     const e = await singleRow<{ x0: number | null; y0: number | null; x1: number | null; y1: number | null }>(
@@ -115,7 +214,8 @@ export async function parquetFacts(conn: AsyncDuckDBConnection, path: string, is
     srid,
     covering,
     sourceExtent,
-    geometryTypes: (meta?.geometry_types ?? []).map((t) => t.replace(/\s*Z$/i, '')),
+    geometryTypes: (Array.isArray(meta?.geometry_types) ? meta.geometry_types : []).map((t) => String(t).replace(/\s*Z$/i, '')),
+    unnumberedCrs: srid === null ? (stated.unnumbered ?? describeCrs(pick.type).unnumbered) : null,
   }
 }
 
