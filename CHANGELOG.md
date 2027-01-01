@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.4] - 2027-01-01
+
 ### Security
 
 - **A style file could run SQL when a data file opened.** A condition in a `.qml` next to the data (loaded automatically), or a shared link's query, could hide a second statement that changed the open layer's values in memory. Files on disk were never changed, and the engine's block on file and network access held. Such text is now refused.
