@@ -5,7 +5,7 @@
   // only on request (Enter or "Search places for …"), after the one-time
   // notice, and only the typed text leaves (placeSearch.ts). A combobox:
   // Up/Down move across the groups, Enter chooses, Escape clears and closes.
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { parseCoordinates, SEARCH_MIN_LENGTH, type CoordinateCandidate, type SearchHit } from '@spatial-explorer/core'
   import Icon from './Icon.svelte'
   import { PLACE_ATTRIBUTION, PlaceSearchUnavailable, searchPlaces, type Place } from './placeSearch.js'
@@ -67,6 +67,17 @@
     }
   })
 
+  // Another result: the values found in the one before name rows of that one. Searched again on the next focus or key.
+  const shownLayer = $derived(store.session.layer)
+  $effect(() => {
+    void shownLayer
+    untrack(() => {
+      if (timer) clearTimeout(timer)
+      hits = []
+      searchedFor = ''
+    })
+  })
+
   const fmt = (n: number): string => String(Math.round(n * 1e6) / 1e6)
 
   const groups = $derived.by((): Group[] => {
@@ -102,13 +113,24 @@
     }
     timer = setTimeout(() => {
       const byWords = words
+      const layer = shownLayer
+      const current = (): boolean => text.trim() === q && byWords === words && layer === shownLayer
       const search = byWords ? store.searchWords(q, () => (indexing = true)) : store.searchValues(q)
-      void search.then((found) => {
-        indexing = false
-        if (text.trim() !== q || byWords !== words) return // typed on: a newer search is coming
-        hits = found
-        searchedFor = q
-      })
+      search.then(
+        (found) => {
+          indexing = false
+          if (!current()) return // typed on, or another result: a newer search is coming
+          hits = found
+          searchedFor = q
+        },
+        (err: unknown) => {
+          indexing = false
+          if (!current()) return
+          hits = []
+          console.warn('[search] failed:', err)
+          message = { kind: 'error', text: 'The search could not finish. Press a key to try again.' }
+        }
+      )
     }, DEBOUNCE_MS)
   }
 
@@ -240,7 +262,10 @@
         oninput={onInput}
         onkeydown={onKey}
         onfocus={() => {
-          if (text.trim()) open = true
+          if (text.trim()) {
+            if (searchedFor !== text.trim()) onInput()
+            else open = true
+          }
           checkWords()
         }}
         onblur={() => (open = false)}

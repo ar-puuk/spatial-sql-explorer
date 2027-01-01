@@ -74,23 +74,23 @@ describe('checkExpression', () => {
 
 describe('the SQL the engine computes', () => {
   it('a CASE in rule order (first match wins); unusable rules keep their index and match nothing', () => {
-    expect(ruleCaseSql(rules.rules, new Set(['a', 'b']))).toBe("CASE WHEN (continent = 'Africa') THEN 0 WHEN (pop_est > 100000000) THEN 1 ELSE -1 END")
-    expect(ruleCaseSql(rules.rules, new Set(['b']))).toBe('CASE WHEN (pop_est > 100000000) THEN 1 ELSE -1 END')
+    expect(ruleCaseSql(rules.rules, new Set(['a', 'b']))).toBe("CASE WHEN TRY((continent = 'Africa')) THEN 0 WHEN TRY((pop_est > 100000000)) THEN 1 ELSE -1 END")
+    expect(ruleCaseSql(rules.rules, new Set(['b']))).toBe('CASE WHEN TRY((pop_est > 100000000)) THEN 1 ELSE -1 END')
     expect(ruleCaseSql(rules.rules, new Set())).toBe('-1')
   })
   it('counts per rule in one pass', () => {
     expect(ruleCountsSql('layer', rules.rules, new Set(['a', 'b']))).toBe(
-      "SELECT cls, count(*) AS n FROM (SELECT CASE WHEN (continent = 'Africa') THEN 0 WHEN (pop_est > 100000000) THEN 1 ELSE -1 END AS cls FROM layer) GROUP BY cls"
+      "SELECT cls, count(*) AS n FROM (SELECT CASE WHEN TRY((continent = 'Africa')) THEN 0 WHEN TRY((pop_est > 100000000)) THEN 1 ELSE -1 END AS cls FROM layer) GROUP BY cls"
     )
   })
   it('computed columns follow the resolution: rules without errors, or the expression value', () => {
     const resolved = resolveStyle(style, { columns, rowCount: 10, ruleCounts: new Map([[0, 3], [1, 2], [-1, 5]]), ruleErrors: { b: 'Referenced column "pop_est" not found' } })
-    expect(computedColumns(style, resolved)).toEqual([{ name: RULE_CLASS_COLUMN, sql: "CASE WHEN (continent = 'Africa') THEN 0 ELSE -1 END", type: 'INTEGER' }])
+    expect(computedColumns(style, resolved)).toEqual([{ name: RULE_CLASS_COLUMN, sql: "CASE WHEN TRY((continent = 'Africa')) THEN 0 ELSE -1 END", type: 'INTEGER' }])
     const g = sanitizeStyle({ ...DEFAULT_LAYER_STYLE, renderer: { kind: 'graduated', column: '', expression: 'gdp_md * 1e6 / pop_est', method: 'quantile', classCount: 3, ramp: { id: 'viridis', reversed: false }, classes: [], noValue: {} } })
     const values = [1, 2, 3, 4, 5, 6]
     const gr = resolveStyle(g, { columns: [...columns, { name: EXPRESSION_VALUE_COLUMN, type: 'DOUBLE' }], dataByColumn: { [EXPRESSION_VALUE_COLUMN]: { kind: 'values', column: EXPRESSION_VALUE_COLUMN, values } } })
-    expect(computedColumns(g, gr)).toEqual([{ name: EXPRESSION_VALUE_COLUMN, sql: 'TRY_CAST((gdp_md * 1e6 / pop_est) AS DOUBLE)', type: 'DOUBLE' }])
-    expect(withComputedSql('t', computedColumns(g, gr))).toBe('(SELECT *, TRY_CAST((gdp_md * 1e6 / pop_est) AS DOUBLE) AS __se_val FROM t)')
+    expect(computedColumns(g, gr)).toEqual([{ name: EXPRESSION_VALUE_COLUMN, sql: 'TRY_CAST(TRY((gdp_md * 1e6 / pop_est)) AS DOUBLE)', type: 'DOUBLE' }])
+    expect(withComputedSql('t', computedColumns(g, gr))).toBe('(SELECT *, TRY_CAST(TRY((gdp_md * 1e6 / pop_est)) AS DOUBLE) AS __se_val FROM t)')
     expect(styleDataColumns(style)).toEqual([RULE_CLASS_COLUMN])
     expect(styleDataColumns(g)).toEqual([EXPRESSION_VALUE_COLUMN])
   })

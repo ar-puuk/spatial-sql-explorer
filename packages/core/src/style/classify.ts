@@ -52,11 +52,28 @@ export function quantileBreaks(sorted: readonly number[], k: number): number[] {
   const n = sorted.length
   if (!n || k < 2) return []
   return Array.from({ length: k - 1 }, (_, i) => {
-    const a = ((i + 1) / k) * (n - 1)
-    const lo = Math.floor(a)
-    const r = a - lo
-    return (1 - r) * sorted[lo] + r * sorted[Math.min(lo + 1, n - 1)]
+    const { lo, hi, r } = quantilePosition(n, k, i + 1)
+    return interpolate(sorted[lo], sorted[hi], r)
   })
+}
+
+/** Where the i-th of k quantile breaks falls among n sorted values: between positions `lo` and `hi`, a share `r` of the way. */
+export function quantilePosition(n: number, k: number, i: number): { lo: number; hi: number; r: number } {
+  // The division can land a hair off the whole position it stands for.
+  const raw = (i / k) * (n - 1)
+  const whole = Math.round(raw)
+  const a = (i * (n - 1)) % k === 0 ? whole : raw
+  const lo = Math.floor(a)
+  return { lo, hi: Math.min(lo + 1, n - 1), r: a - lo }
+}
+
+/**
+ * Between two sorted values, and never a rounding error outside them: a break a hair under the value it equals would
+ * send every row with that value to the next class (classes are upper-inclusive).
+ */
+export function interpolate(a: number, b: number, r: number): number {
+  if (a === b || r === 0) return a
+  return Math.min(b, Math.max(a, (1 - r) * a + r * b))
 }
 
 /** Natural breaks run exactly up to this many values; above it, on evenly spaced order statistics. */

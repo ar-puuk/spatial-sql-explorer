@@ -15,7 +15,7 @@ import { statementToRun } from '../sql/scanner.js'
 import { pathLiterals, rewritePaths, type Rewritten } from '../sql/workspacePaths.js'
 import { namedLayers } from '../gdb/open.js'
 import { registerSource, type RegisteredSource } from '../source/register.js'
-import type { WorkspaceResolution } from '../hostAdapter.js'
+import type { FileSource, WorkspaceResolution } from '../hostAdapter.js'
 import { buildQueryResult, CTAS_PREFIX, defaultResult, layerCrs, RESULT_TABLE, ResultDeclinedError, type BuildContext, type BuiltResult } from './run.js'
 import { isDefaultQuery } from './resultModel.js'
 import { defaultQueryFor } from '../sql/names.js'
@@ -23,6 +23,7 @@ import { PageCache, pageSql, rowPositionSql, type PageTarget } from '../view/pag
 import { RESULT_STAGING } from './resultModel.js'
 import { isOutOfMemory, OutOfMemoryError, outOfMemoryMessage } from '../outOfMemory.js'
 import {
+  categoryKey,
   categoryTotalsSql,
   classCountsSql,
   cellCountsSql,
@@ -272,6 +273,8 @@ export class QuerySession {
   private reRegisterSource: (() => Promise<void>) | null = null
   private layerView: LayerViewInfo | null = null
   private cancelRequested = false
+  /** A statement whose files are still being read: it does not hold the engine yet, and cancel() must stop it too. */
+  private preparing: { abort: AbortController; done: Promise<void> } | null = null
   private disposed = false
   private catalogCache: CatalogSnapshot | null = null
   private facts: ResultFacts | null = null
@@ -340,29 +343,61 @@ export class QuerySession {
       this.log?.(`[query] refused: ${policy.reason} — ${oneLine(span.text)}`)
       return { kind: 'refused', reason: policy.reason, statement }
     }
+    const started = performance.now()
+    const elapsed = (): number => Math.round(performance.now() - started)
+    // Reading the files a statement names happens before the engine is held, so cancel() reaches it through this.
+    const abort = new AbortController()
+    let settled = (): void => {}
+    const preparing = { abort, done: new Promise<void>((resolve) => (settled = resolve)) }
+    this.preparing = preparing
+    try {
+      return await this.runPrepared(request, span.text, statement, policy, elapsed, abort.signal)
+    } finally {
+      if (this.preparing === preparing) this.preparing = null
+      settled()
+    }
+  }
+
+  private cancelledOutcome(statement: ExecutedStatement, durationMs: number): RunOutcome {
+    const outcome: RunOutcome = { kind: 'cancelled', durationMs, statement }
+    this.log?.(`[query] ${describeOutcome(outcome)} — ${oneLine(statement.text)}`)
+    return outcome
+  }
+
+  /** `run` after the statement policy: the files it names are read, then the statement runs. */
+  private async runPrepared(
+    request: RunRequest,
+    text: string,
+    statement: ExecutedStatement,
+    policy: Extract<ReturnType<typeof classifyStatement>, { allowed: true }>,
+    elapsed: () => number,
+    signal: AbortSignal
+  ): Promise<RunOutcome> {
     // Spec 013: geodatabase layers the statement names are read first.
-    const lazyRefusal = await this.prepareLazyLayers(span.text)
+    const lazyRefusal = await this.prepareLazyLayers(text, signal)
+    if (signal.aborted) return this.cancelledOutcome(statement, elapsed())
     if (lazyRefusal) {
-      this.log?.(`[query] refused: ${lazyRefusal} — ${oneLine(span.text)}`)
+      this.log?.(`[query] refused: ${lazyRefusal} — ${oneLine(text)}`)
       return { kind: 'refused', reason: lazyRefusal, statement }
     }
     // Spec 010 phase 9: other workspace files the statement names, registered and rewritten.
-    const prepared = await this.prepareWorkspace(span.text)
+    const prepared = await this.prepareWorkspace(text)
+    if (signal.aborted) return this.cancelledOutcome(statement, elapsed())
     if ('refused' in prepared) {
-      this.log?.(`[query] refused: ${prepared.refused} — ${oneLine(span.text)}`)
+      this.log?.(`[query] refused: ${prepared.refused} — ${oneLine(text)}`)
       return { kind: 'refused', reason: prepared.refused, statement }
     }
     const rewritten = prepared.rewritten
     const sql = rewritten.text
 
-    const started = performance.now()
-    const elapsed = (): number => Math.round(performance.now() - started)
     let outcome: RunOutcome
     try {
       outcome = await this.exclusive(async (isCancelled): Promise<RunOutcome> => {
+        // Cancelled while it waited for the engine.
+        if (signal.aborted) throw new QueryCancelledError()
         if (policy.kind === 'query') {
           // The default query reads `layer` directly (spec 007 research §9): no copy, no scan.
-          if ((isDefaultQuery(span.text, this.defaultQuery) || isDefaultQuery(span.text, DEFAULT_QUERY)) && request.crsOverride === null) {
+          if ((isDefaultQuery(text, this.defaultQuery) || isDefaultQuery(text, DEFAULT_QUERY)) && request.crsOverride === null) {
             const result = defaultResult(this.table)
             this.facts = resultFacts(result, this.table, true)
             this.baseResult = null
@@ -386,7 +421,7 @@ export class QuerySession {
           this.facts = resultFacts(result, this.table, false)
           const made = result.layer.columns
           if (!isBinResult(made) && !isDotResult(made)) {
-            this.baseResult = { statement: span.text, geometryColumn: result.geometryColumn, columns: result.layer.columns, srid: result.resultCrs?.srid ?? null, rows: result.totalRows }
+            this.baseResult = { statement: text, geometryColumn: result.geometryColumn, columns: result.layer.columns, srid: result.resultCrs?.srid ?? null, rows: result.totalRows }
             this.gridBase = null
           }
           this.resultChanged()
@@ -420,7 +455,7 @@ export class QuerySession {
             ? { kind: 'error', error: { kind: 'Out of Memory', message: err.message, hints: [] }, durationMs: elapsed(), statement }
             : { kind: 'error', error: toEngineError(err, statement, request.editorText, policy.kind === 'query', rewritten), durationMs: elapsed(), statement }
     }
-    this.log?.(`[query] ${describeOutcome(outcome)} — ${oneLine(span.text)}`)
+    this.log?.(`[query] ${describeOutcome(outcome)} — ${oneLine(text)}`)
     return outcome
   }
 
@@ -521,10 +556,11 @@ export class QuerySession {
    * Registers the workspace files a statement names (once each) and rewrites
    * their literals to the engine paths. A path used as a file (ST_Read('x.shp'),
    * FROM 'x.parquet') that can't be read refuses the statement with the host's
-   * reason; any other literal that happens to look like a file name is left alone.
+   * reason; any other literal that happens to look like a file name is a value
+   * (`WHERE source_file = 'roads.shp'`) and is left alone.
    */
   private async prepareWorkspace(text: string): Promise<{ rewritten: Rewritten } | { refused: string }> {
-    const literals = pathLiterals(text)
+    const literals = pathLiterals(text).filter((l) => l.asFile)
     const unchanged = { rewritten: { text, toOriginal: (o: number) => o } }
     if (!literals.length || !this.workspaceResolver) return unchanged
     const wanted = [...new Set(literals.map((l) => l.path))].filter((p) => !this.wsRegistered.has(p))
@@ -538,17 +574,22 @@ export class QuerySession {
       for (const r of resolved) {
         if ('source' in r) {
           try {
-            this.wsRegistered.set(r.path, await registerSource(this.db, r.source))
+            this.wsRegistered.set(r.path, await registerSource(this.db, r.source, () => this.workspaceSource(r.path)))
             this.log?.(`[query] workspace file: ${r.path}`)
           } catch (err) {
             return { refused: `${r.path} could not be read: ${err instanceof Error ? err.message : String(err)}` }
           }
-        } else if (literals.some((l) => l.path === r.path && l.asFile)) {
-          return { refused: r.error }
-        }
+        } else return { refused: r.error }
       }
     }
     return { rewritten: rewritePaths(text, new Set(this.wsRegistered.keys())) }
+  }
+
+  /** A workspace file again, to register it anew after an out-of-memory error. */
+  private async workspaceSource(path: string): Promise<FileSource> {
+    const [again] = (await this.workspaceResolver?.([path])) ?? []
+    if (!again || !('source' in again)) throw new Error(again?.error ?? `${path} could not be read again.`)
+    return again.source
   }
 
   /** The query showing the whole file, by the file's own name (`SELECT * FROM us_counties`). */
@@ -584,7 +625,7 @@ export class QuerySession {
     try {
       while (this.inFlight && interruptible()) {
         this.preemptInFlight?.()
-        await this.cancel()
+        await this.cancelInFlight()
       }
     } finally {
       if (kind === 'work') this.workWaiting--
@@ -850,7 +891,7 @@ export class QuerySession {
   snippetContext(files: readonly string[]): SnippetContext | null {
     const lv = this.layerView
     if (!lv) return null
-    return snippetContextFor({ table: this.table.alias ?? 'layer', geom: lv.geom, srid: this.table.srid, geometryType: this.table.geometryType, extent: this.table.extent, columns: this.table.columns, files })
+    return snippetContextFor({ table: this.table.alias ?? 'layer', geom: lv.geom, srid: this.table.srid, geometryType: this.table.geometryType, extent: this.table.extent, sourceExtent: this.table.sourceExtent, columns: this.table.columns, files })
   }
 
   // --- Spec 022: dot density ------------------------------------------------------
@@ -910,6 +951,19 @@ export class QuerySession {
       })
       return ids
     })
+  }
+
+  /** The ids of the rows on show, or null when there are more than `limit`. */
+  async shownRowIds(limit: number): Promise<number[] | null> {
+    return this.exclusive(async (isCancelled) => {
+      const target = this.pageTarget()
+      if (!target) return []
+      const ids: number[] = []
+      await streamRows(this.conn, `SELECT __se_rowid FROM ${this.narrowed(target.relation)} LIMIT ${limit + 1}`, isCancelled, (batch) => {
+        for (const row of batch) ids.push(Number(row.__se_rowid))
+      })
+      return ids.length > limit ? null : ids
+    }, 'background')
   }
 
   /**
@@ -1057,12 +1111,13 @@ export class QuerySession {
         const unique = [...new Set(wanted.map((w) => w.column))]
         if (n <= cap) {
           const values = unique.map(() => [] as Array<Feature['attributes'][string]>)
-          await streamRows(this.conn, columnsValuesSql(relation, unique), isCancelled, (batch) => {
+          await streamRows(this.conn, columnsValuesSql(relation, unique, columns), isCancelled, (batch) => {
             for (const row of batch) unique.forEach((_, k) => values[k].push(sanitizeAttributes({ v: row[`v${k}`] }).v))
           })
           unique.forEach((column, k) => (got[column] = { kind: 'values', column, values: values[k] }))
           return got
         }
+        const typeOf = (name: string): string => columns.find((c) => c.name === name)?.type ?? ''
         for (const w of wanted) {
           if (got[w.column]) continue
           // Spec 011 US4: continuous and as-is numbers need the minimum and maximum (and nulls).
@@ -1074,8 +1129,8 @@ export class QuerySession {
           }
           if (w.scale.kind === 'categories' || w.scale.kind === 'identity') {
             const top: Array<{ value: string; count: number }> = []
-            await streamRows(this.conn, topCategoriesSql(relation, w.column, w.scale.kind === 'categories' && w.scale.manual ? w.scale.categories.map((c) => c.value) : []), isCancelled, (batch) => {
-              for (const row of batch) top.push({ value: String(row.cat), count: Number(row.n) })
+            await streamRows(this.conn, topCategoriesSql(relation, w.column, w.scale.kind === 'categories' && w.scale.manual ? w.scale.categories.map((c) => c.value) : [], typeOf(w.column)), isCancelled, (batch) => {
+              for (const row of batch) top.push({ value: categoryKey(String(row.cat), typeOf(w.column)), count: Number(row.n) })
             })
             const totals = await singleRow<{ distinct_n: bigint | number; non_null: bigint | number; nulls: bigint | number }>(this.conn, categoryTotalsSql(relation, w.column), isCancelled)
             // Spec 011 US4: as-is colors also count the values that aren't colors.
@@ -1349,16 +1404,17 @@ export class QuerySession {
       if (n <= cap) {
         // Small results: every needed column's values in one pass, classified exactly as spec 003 did.
         const values = columns.map(() => [] as Array<Feature['attributes'][string]>)
-        await streamRows(this.conn, columnsValuesSql(relation, columns), isCancelled, (batch) => {
+        await streamRows(this.conn, columnsValuesSql(relation, columns, base.columns), isCancelled, (batch) => {
           for (const row of batch) columns.forEach((_, k) => values[k].push(sanitizeAttributes({ v: row[`v${k}`] }).v))
         })
         columns.forEach((column, k) => (dataByColumn[column] = { kind: 'values', column, values: values[k] }))
         return resolveStyleFrom(style, (this.styleInput = { ...base, data: colorColumn ? dataByColumn[colorColumn] : null, dataByColumn }))
       }
       if (r.kind === 'categorized' && colorColumn) {
+        const type = base.columns?.find((c) => c.name === colorColumn)?.type ?? ''
         const top: Array<{ value: string; count: number }> = []
-        await streamRows(this.conn, topCategoriesSql(relation, colorColumn, r.manual ? r.classes.map((c) => c.value) : []), isCancelled, (batch) => {
-          for (const row of batch) top.push({ value: String(row.cat), count: Number(row.n) })
+        await streamRows(this.conn, topCategoriesSql(relation, colorColumn, r.manual ? r.classes.map((c) => c.value) : [], type), isCancelled, (batch) => {
+          for (const row of batch) top.push({ value: categoryKey(String(row.cat), type), count: Number(row.n) })
         })
         const totals = await singleRow<{ distinct_n: bigint | number; non_null: bigint | number; nulls: bigint | number }>(this.conn, categoryTotalsSql(relation, colorColumn), isCancelled)
         dataByColumn[colorColumn] = { kind: 'categories', column: colorColumn, top, distinct: Number(totals.distinct_n), nonNull: Number(totals.non_null), nulls: Number(totals.nulls) }
@@ -1435,7 +1491,7 @@ export class QuerySession {
       const dataByColumn: Record<string, ColumnData> = {}
       if (n <= cap) {
         const values = columns.map(() => [] as Array<Feature['attributes'][string]>)
-        await streamRows(this.conn, columnsValuesSql(relation, columns), isCancelled, (batch) => {
+        await streamRows(this.conn, columnsValuesSql(relation, columns, base.columns), isCancelled, (batch) => {
           for (const row of batch) columns.forEach((_, k) => values[k].push(sanitizeAttributes({ v: row[`v${k}`] }).v))
         })
         columns.forEach((column, k) => (dataByColumn[column] = { kind: 'values', column, values: values[k] }))
@@ -1665,7 +1721,17 @@ export class QuerySession {
       await this.conn.query(sql).catch(() => {})
     }
     await quiet(`DROP TABLE IF EXISTS ${RESULT_STAGING}`)
+    await quiet(`DROP VIEW IF EXISTS ${RESULT_STAGING}`)
     await this.reRegisterSource?.().catch(() => {})
+    // The workspace files read by queries lose their handles the same way. One that can't be registered again is
+    // forgotten, so the next query naming it reads it afresh.
+    for (const [path, file] of [...this.wsRegistered]) {
+      try {
+        await file.reRegister()
+      } catch {
+        this.wsRegistered.delete(path)
+      }
+    }
     this.pages.clear()
     let limit: string | null = null
     try {
@@ -1967,7 +2033,9 @@ export class QuerySession {
       const rows = this.utilityRows.slice(req.offset, req.offset + req.limit).map((f) => ({ id: Number(f.id), attributes: f.attributes, invalidGeometry: false }))
       return { offset: req.offset, rows }
     }
+    let version = this.dataVersion
     const result = await this.exclusive(async (isCancelled) => {
+      version = this.dataVersion
       const plain = this.pageTarget()
       if (!plain) return { offset: req.offset, rows: [] }
       const target = { ...plain, relation: this.narrowed(plain.relation) }
@@ -1980,7 +2048,8 @@ export class QuerySession {
       })
       return { offset: req.offset, rows }
     }, 'background')
-    this.pages.set(req, result)
+    // A filter set while this page was being read cleared the cache: the page belongs to the rows before it.
+    if (version === this.dataVersion) this.pages.set(req, result)
     return result
   }
 
@@ -2117,6 +2186,14 @@ export class QuerySession {
    * cancelSent). Resolves once the in-flight work has settled.
    */
   async cancel(): Promise<void> {
+    const preparing = this.preparing
+    preparing?.abort.abort()
+    await this.cancelInFlight()
+    await preparing?.done
+  }
+
+  /** Stops what holds the engine, and waits until it has let go. */
+  private async cancelInFlight(): Promise<void> {
     const inFlight = this.inFlight
     if (!inFlight) return
     this.cancelRequested = true

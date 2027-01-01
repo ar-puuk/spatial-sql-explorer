@@ -749,7 +749,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
   let tooltipChoice = $state<{ signature: string; columns: string[] } | null>(null)
   // A plain cache, not reactive state.
   // eslint-disable-next-line svelte/prefer-svelte-reactivity
-  let tooltipCache: { qs: unknown; rows: Map<number, Record<string, unknown>> } = { qs: null, rows: new Map() }
+  let tooltipCache: { seq: number; rows: Map<number, Record<string, unknown>> } = { seq: -1, rows: new Map() }
   // Spec 014: terrain. Off at every start (as the globe); the exaggeration is the user's.
   const TERRAIN_EXAGGERATION_KEY = 'terrain.exaggeration'
   let terrainOn = $state(false)
@@ -966,7 +966,13 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     showSelectedOnly = false
     shapeFilterOn = false
     resultHidden = []
+    // ... and the records fetched by row id: the same id is another row in the new result.
+    recordSeq++
+    detailFeature = null
+    outsideFeature = null
   }
+  /** Counts the results shown: a record fetched for an earlier one is dropped when it arrives. */
+  let recordSeq = 0
 
   // --- Spec 008 US2: the column view, filters and selection (data-model.md) ----
   /** Hidden columns of the source's own column set, saved per file. */
@@ -1001,6 +1007,8 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
   let narrowRevision = $state(0)
   let selection = $state.raw<Selection>(EMPTY_SELECTION)
   let showSelectedOnly = $state(false)
+  /** Up to this many ids are listed when a row is unticked from "all matching". */
+  const UNTICK_MAX = 1_000_000
   let fitRequest = $state.raw<{ bbox: [number, number, number, number]; seq: number } | null>(null)
   // Spec 008 US8: follows the host's setting live.
   let placeSearchEnabled = $state(hostAdapter.getPreference?.('placeSearch.enabled') !== false)
@@ -1183,7 +1191,10 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
         void refreshHistogram(s, layer, qs).then(() => refreshFlat(s, layer, qs))
       }
     } catch (err) {
-      if (!(err instanceof QueryCancelledError) && !noteOutOfMemory(err)) console.warn('Spatial Explorer: style failed', err)
+      if (!(err instanceof QueryCancelledError) && !noteOutOfMemory(err)) {
+        console.warn('Spatial Explorer: style failed', err)
+        if (generation === styleGeneration) styleNotice = { kind: 'error', text: `This style could not be drawn: ${(err instanceof Error ? err.message : String(err)).split('\n')[0]}` }
+      }
     } finally {
       clearTimeout(slow)
       if (generation === styleGeneration) classifying = false
@@ -1411,20 +1422,21 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     resultCrs = t ? { label: t.crs.label, source: 'layer' } : null
   }
 
-  async function runQuery(selection: { from: number; to: number }): Promise<void> {
+  /** Runs the editor's text, or `text` without touching what is in the editor (the statement behind the result, run again). */
+  async function runQuery(selection: { from: number; to: number }, text = queryText): Promise<void> {
     const qs = querySession
     if (!qs || queryPhase === 'running') return
     queryPhase = 'running'
     queryError = null
     queryErrorRange = null
     runStartedAt = performance.now()
-    lastRun = { text: queryText, selection }
+    lastRun = { text, selection }
     // Spec 007 FR-009: no large-result prompt; any result size is shown by view and page.
-    const outcome: RunOutcome = await qs.run({ editorText: queryText, selection, crsOverride })
-    applyOutcome(outcome)
+    const outcome: RunOutcome = await qs.run({ editorText: text, selection, crsOverride })
+    applyOutcome(outcome, text)
   }
 
-  function applyOutcome(outcome: RunOutcome): void {
+  function applyOutcome(outcome: RunOutcome, text: string): void {
     runStartedAt = null
     queryStatus = describeOutcome(outcome)
     remember(outcome)
@@ -1442,7 +1454,6 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
         }
         if (previous) setLayer(layerFromResult(displayedLayer ?? previous, built))
         session.selectedFeatureId = null
-        outsideFeature = null
         resultCrs = built.resultCrs ? { label: built.resultCrs.crs.label, source: built.resultCrs.source } : resultCrs
         resultGeometryColumn = built.geometryColumn
         queryPhase = 'succeeded'
@@ -1464,7 +1475,8 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
         queryPhase = 'failed'
         queryError = outcome.error
         lastRunText = outcome.statement.text
-        if (outcome.error.position) {
+        // The position is in the text that ran: nothing to underline when the editor holds another.
+        if (outcome.error.position && text === queryText) {
           // Underline the whole token at the error (an identifier, a quoted
           // name or a string), not a single character.
           const from = outcome.error.position.offset
@@ -1517,7 +1529,17 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
   })
   let binDialog = $state<BinDialogState>(closedBin())
   /** What to put back when the dialog is cancelled. */
-  let binPrev: { text: string; ranText: string | null; style: LayerStyle; styleDirty: boolean; bottomTab: LayoutState["bottomTab"]; bottomCollapsed: boolean } | null = null
+  interface BeforeDialog {
+    text: string
+    ranText: string | null
+    style: LayerStyle
+    styleSource: string | null
+    styleNotice: StyleNotice | null
+    styleDirty: boolean
+    bottomTab: LayoutState['bottomTab']
+    bottomCollapsed: boolean
+  }
+  let binPrev: BeforeDialog | null = null
   let binTimer: ReturnType<typeof setTimeout> | null = null
   let binRunId = 0
   /** The legend title the last bin gave its style (replaced only while the user has not renamed it). */
@@ -1602,11 +1624,8 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     const { sql, problem, valueLabel } = binDialog
     if (!qs || !sql || problem) return
     const id = ++binRunId
-    if (queryPhase === 'running') {
-      await qs.cancel()
-      for (let i = 0; i < 40 && queryPhase === 'running'; i++) await new Promise((r) => setTimeout(r, 50))
-      if (id !== binRunId) return
-    }
+    await stopRunningQuery()
+    if (id !== binRunId) return
     const wasBin = isBinResult(qs.lastResult?.columns ?? [])
     // "Selected rows only" reads a table of the selected rows (their ids are the engine's, not the query's).
     if (binDialog.spec.selectedOnly && !(await retryWhenBusy(qs, () => qs.prepareBinSelection(selection)))) {
@@ -1660,7 +1679,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     const column = info.numericColumns[0]
     const measure: BinSpec['measure'] = saved.measureKind !== 'count' && column !== undefined ? { kind: saved.measureKind, column } : { kind: 'count' }
     const spec: BinSpec = { system, resolution: suggestResolution(grid, info.extent, info.rows), measure }
-    binPrev = { text: queryText, ranText: lastRunText, style, styleDirty, bottomTab: layout.bottomTab, bottomCollapsed: layout.bottomCollapsed }
+    binPrev = beforeDialog()
     binDialog = { ...closedBin(), open: true, info, support, selectedCount: info.selectable && selection.kind === 'ids' ? selection.ids.size : 0 }
     updateBin(spec)
   }
@@ -1706,18 +1725,44 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       queryText = prev.text
       return
     }
-    if (queryPhase === 'running') await querySession?.cancel()
-    style = prev.style
-    styleDirty = prev.styleDirty
-    if (prev.ranText === null) {
-      await resetQuery()
-    } else {
-      queryText = prev.ranText
-      await runQuery({ from: 0, to: queryText.length })
-    }
+    await restoreBeforeDialog(prev)
+  }
+
+  /** Cancels the query in progress, if any, and waits until its outcome has been applied. */
+  async function stopRunningQuery(): Promise<void> {
+    if (queryPhase !== 'running') return
+    await querySession?.cancel()
+    for (let i = 0; i < 40 && queryPhase === 'running'; i++) await new Promise((r) => setTimeout(r, 50))
+  }
+
+  /** What a grid dialog replaced, put back when it is cancelled. */
+  async function restoreBeforeDialog(prev: BeforeDialog): Promise<void> {
+    const qs = querySession
+    await stopRunningQuery()
+    if (qs !== querySession) return // another file was opened meanwhile
+    if (prev.ranText === null) await resetQuery()
+    else await runQuery({ from: 0, to: prev.ranText.length }, prev.ranText)
     queryText = prev.text
+    // After the reset, which starts the file's own style again.
+    style = prev.style
+    styleSource = prev.styleSource
+    styleNotice = prev.styleNotice
+    styleDirty = prev.styleDirty
     // Putting the original result back switches the bottom panel to its table; the user was on the tab they opened the dialog from.
     layout = { ...layout, bottomTab: prev.bottomTab, bottomCollapsed: prev.bottomCollapsed }
+  }
+  const beforeDialog = (): BeforeDialog => ({ text: queryText, ranText: lastRunText, style, styleSource, styleNotice, styleDirty, bottomTab: layout.bottomTab, bottomCollapsed: layout.bottomCollapsed })
+
+  /** The open layer is going: the dialogs over it close, with nothing to put back. */
+  function closeGridDialogs(): void {
+    if (binTimer) clearTimeout(binTimer)
+    if (dotTimer) clearTimeout(dotTimer)
+    binTimer = dotTimer = null
+    binPrev = dotPrev = null
+    binRunId++
+    dotRunId++
+    if (binDialog.open) binDialog = closedBin()
+    if (dotDialog.open) dotDialog = closedDots()
   }
 
   // --- Spec 022: Dot density ----------------------------------------------------
@@ -1736,7 +1781,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
   })
   let dotDialog = $state<DotDialogState>(closedDots())
   /** What to put back when the dialog is cancelled. */
-  let dotPrev: { text: string; ranText: string | null; style: LayerStyle; styleDirty: boolean; bottomTab: LayoutState['bottomTab']; bottomCollapsed: boolean } | null = null
+  let dotPrev: BeforeDialog | null = null
   let dotTimer: ReturnType<typeof setTimeout> | null = null
   let dotRunId = 0
   /** The legend title the last dots gave their style (replaced only while the user has not renamed it). */
@@ -1769,11 +1814,8 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     const { sql, problem, label } = dotDialog
     if (!qs || !sql || problem) return
     const id = ++dotRunId
-    if (queryPhase === 'running') {
-      await qs.cancel()
-      for (let i = 0; i < 40 && queryPhase === 'running'; i++) await new Promise((r) => setTimeout(r, 50))
-      if (id !== dotRunId) return
-    }
+    await stopRunningQuery()
+    if (id !== dotRunId) return
     const wasDots = isDotResult(qs.lastResult?.columns ?? [])
     queryText = sql
     dotDialog = { ...dotDialog, running: true }
@@ -1803,7 +1845,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     const column = info.numericColumns[0]
     if (column === undefined) return
     const spec: DotSpec = { columns: [column], perDot: suggestPerDot(info.totals[column] ?? 0) }
-    dotPrev = { text: queryText, ranText: lastRunText, style, styleDirty, bottomTab: layout.bottomTab, bottomCollapsed: layout.bottomCollapsed }
+    dotPrev = beforeDialog()
     dotDialog = { ...closedDots(), open: true, info }
     updateDots(spec)
   }
@@ -1842,17 +1884,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       queryText = prev.text
       return
     }
-    if (queryPhase === 'running') await querySession?.cancel()
-    style = prev.style
-    styleDirty = prev.styleDirty
-    if (prev.ranText === null) {
-      await resetQuery()
-    } else {
-      queryText = prev.ranText
-      await runQuery({ from: 0, to: queryText.length })
-    }
-    queryText = prev.text
-    layout = { ...layout, bottomTab: prev.bottomTab, bottomCollapsed: prev.bottomCollapsed }
+    await restoreBeforeDialog(prev)
   }
 
   let outsideFeature = $state.raw<Feature | null>(null)
@@ -2152,6 +2184,9 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     querySession = null
     resetQueryState()
     catalog = null
+    // What reads the layer's rows goes with it. Measuring needs no rows.
+    closeGridDialogs()
+    if (drawTool && drawTool.purpose !== 'measure') drawTool = null
     return previousSession
   }
 
@@ -2207,8 +2242,6 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     }
     open.interrupt = null
     const previousSession = closeCurrentLayer()
-    // Measure works on a raster; Draw and Select by shape need rows, and their buttons are not there to switch them off.
-    if (drawTool && drawTool.purpose !== 'measure') drawTool = null
     fileLayers = []
     activeLayer = null
     openedRef = ref
@@ -2561,9 +2594,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       crsOverride = epsg
       // Re-run what's displayed with the new CRS.
       if (lastRun && queryPhase !== 'running') {
-        const { selection } = lastRun
-        queryText = lastRun.text
-        void runQuery(selection)
+        void runQuery(lastRun.selection, lastRun.text)
       }
     },
     get runStartedAt() {
@@ -2642,18 +2673,28 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     },
     toggleSelected(id, selected) {
       if (selection.kind === 'all-matching') {
-        // Unticking one row of "all matching" needs the list of ids: only for results small enough to list.
-        if (selected !== false) return
-        const total = filterCounts?.matching ?? displayedLayer?.totalRows ?? 0
-        if (total > 50_000) return
+        // Unticking one row of "all matching" turns the rule into the list of the other ids.
+        if (selected === true) return
         const qs = querySession
         if (!qs) return
-        void retryWhenBusy(qs, () => qs.page({ offset: 0, limit: total, sort: null })).then((page) => {
-          // Selections are immutable values, replaced whole ($state.raw): a plain Set is right here.
-          // eslint-disable-next-line svelte/prefer-svelte-reactivity
-          selection = { kind: 'ids', ids: new Set(page.rows.map((r) => r.id).filter((r) => r !== id)) }
-          followSelection()
-        })
+        const before = selection
+        void retryWhenBusy(qs, () => qs.shownRowIds(UNTICK_MAX))
+          .then((shown) => {
+            if (selection !== before || qs !== querySession) return
+            if (!shown) {
+              memoryNotice = `All rows are still selected: with more than ${UNTICK_MAX.toLocaleString('en-US')} rows, single rows can't be left out. Filter the table instead.`
+              return
+            }
+            // Selections are immutable values, replaced whole ($state.raw): a plain Set is right here.
+            // eslint-disable-next-line svelte/prefer-svelte-reactivity
+            const ids = new Set(shown)
+            ids.delete(id)
+            selection = { kind: 'ids', ids }
+            followSelection()
+          })
+          .catch((err) => {
+            if (!(err instanceof QueryCancelledError) && !noteOutOfMemory(err)) console.warn('Spatial Explorer: unticking a row failed', err)
+          })
         return
       }
       // Selections are immutable values, replaced whole ($state.raw): a plain Set is right here.
@@ -2744,7 +2785,8 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     async searchValues(q) {
       const qs = querySession
       if (!qs) return []
-      return qs.searchValues(q).catch(() => [])
+      // Waits for a running query or export; a search that fails says so in the box, never "nothing matches".
+      return retryWhenBusy(qs, () => qs.searchValues(q))
     },
     async wordSearchAvailable() {
       const qs = querySession
@@ -2754,10 +2796,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     async searchWords(q, onIndexing) {
       const qs = querySession
       if (!qs) return []
-      return qs.searchWords(q, 8, onIndexing).catch((err) => {
-        console.warn('[search] the word search failed:', err)
-        return []
-      })
+      return retryWhenBusy(qs, () => qs.searchWords(q, 8, onIndexing))
     },
     get placeSearchEnabled() {
       return placeSearchEnabled
@@ -3294,13 +3333,14 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       const qs = querySession
       if (!qs) return null
       // eslint-disable-next-line svelte/prefer-svelte-reactivity
-      if (tooltipCache.qs !== qs) tooltipCache = { qs, rows: new Map() }
-      const cached = tooltipCache.rows.get(id)
+      if (tooltipCache.seq !== recordSeq) tooltipCache = { seq: recordSeq, rows: new Map() }
+      const { seq, rows } = tooltipCache
+      const cached = rows.get(id)
       if (cached) return cached
       const f = await retryWhenBusy(qs, () => qs.featureById(id)).catch(() => null)
-      if (!f) return null
-      if (tooltipCache.rows.size > 200) tooltipCache.rows.clear()
-      tooltipCache.rows.set(id, f.attributes)
+      if (!f || seq !== recordSeq) return null
+      if (rows.size > 200) rows.clear()
+      rows.set(id, f.attributes)
       return f.attributes
     },
     setMapControls(prefs) {
@@ -3516,9 +3556,10 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       // so in tiles mode the full record is fetched, and drawn as the selection overlay too.
       if (drawMode !== 'tiles' || typeof id !== 'number' || !querySession) return
       const qs = querySession
+      const seq = recordSeq
       void retryWhenBusy(qs, () => qs.featureById(id))
         .then((f) => {
-          if (session.selectedFeatureId !== id) return
+          if (session.selectedFeatureId !== id || seq !== recordSeq) return
           detailFeature = f
           outsideFeature = f
         })
@@ -3536,9 +3577,10 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
         return
       }
       const qs = querySession
+      const seq = recordSeq
       void retryWhenBusy(qs, () => qs.featureById(id))
         .then((f) => {
-          if (session.selectedFeatureId !== id) return
+          if (session.selectedFeatureId !== id || seq !== recordSeq) return
           outsideFeature = f
           zoomRequest = { id, seq: (zoomRequest?.seq ?? 0) + 1 }
         })

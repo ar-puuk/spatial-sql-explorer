@@ -59,8 +59,11 @@ function parseValue(raw: string | number | boolean | undefined, cls: ColumnClass
   const text = String(raw ?? '').trim()
   if (!text) return { ok: false, reason: 'Enter a value.' }
   if (cls === 'number') {
-    const n = Number(text.replace(/,/g, ''))
-    return Number.isFinite(n) ? { ok: true, sql: String(n) } : { ok: false, reason: 'Enter a number.' }
+    const typed = text.replace(/,/g, '')
+    const n = Number(typed)
+    if (!Number.isFinite(n)) return { ok: false, reason: 'Enter a number.' }
+    // Plain digits go to the engine as typed: a JS number would round a 64-bit id (an H3 or S2 cell) to another one.
+    return { ok: true, sql: /^-?\d{1,38}$/.test(typed) ? typed : String(n) }
   }
   if (cls === 'date') {
     return DATE_RE.test(text) && !Number.isNaN(Date.parse(text)) ? { ok: true, sql: `DATE ${quoteLiteral(text)}` } : { ok: false, reason: 'Enter a date as YYYY-MM-DD.' }

@@ -14,8 +14,16 @@ export const WORKSPACE_DATA_EXTENSIONS = ['geojson', 'json', 'shp', 'gpkg', 'fgb
 /** Where workspace files are registered with the engine. */
 export const WORKSPACE_DIR = `${SOURCE_DIR}ws/`
 
-/** Functions whose first argument is a file: a path there that can't be read is worth saying so. */
-const READERS = new Set(['st_read', 'st_read_meta', 'read_parquet', 'parquet_scan', 'read_csv', 'read_csv_auto', 'read_json', 'read_json_auto', 'read_ndjson', 'read_xlsx', 'sqlite_scan', 'read_text', 'read_blob'])
+/** Functions whose first argument is a file, or a list of files. */
+const READERS = new Set([
+  'st_read', 'st_read_meta', 'read_parquet', 'parquet_scan', 'parquet_metadata', 'parquet_schema', 'parquet_file_metadata', 'parquet_kv_metadata',
+  'read_csv', 'read_csv_auto', 'sniff_csv', 'read_json', 'read_json_auto', 'read_json_objects', 'read_json_objects_auto',
+  'read_ndjson', 'read_ndjson_auto', 'read_ndjson_objects', 'read_xlsx', 'sqlite_scan', 'sqlite_query', 'read_text', 'read_blob',
+])
+/** Words that start a statement or subquery: a FROM inside their parentheses lists tables (not one inside `trim(… FROM …)`). */
+const SELECT_STARTS = new Set(['select', 'from', 'with', 'describe', 'desc', 'summarize', 'pivot', 'unpivot', 'explain', 'show', 'create', 'values'])
+/** Words that end a FROM list. */
+const AFTER_FROM = new Set(['where', 'group', 'having', 'window', 'qualify', 'order', 'limit', 'offset', 'union', 'intersect', 'except', 'select', 'using', 'on', 'sample', 'set'])
 
 const EXTENSION = new RegExp(`\\.(${WORKSPACE_DATA_EXTENSIONS.join('|')})$`, 'i')
 
@@ -35,31 +43,78 @@ export interface PathLiteral {
   /** The literal's offsets in the SQL (quotes included). */
   from: number
   to: number
-  /** The first argument of a file reader (ST_Read, read_parquet, …) or a FROM/JOIN 'file' table. */
+  /** The first argument of a file reader (ST_Read, read_parquet, …) or a FROM/JOIN 'file' table; otherwise an ordinary value. */
   asFile: boolean
 }
 
-/** Every plain string literal that names a workspace data file. Comments are skipped by the tokenizer. */
+/** One level of parentheses or brackets while walking a statement. */
+interface Frame {
+  /** Inside the first argument of a file reader. */
+  fileArg: boolean
+  /** A bracketed list: every item is like the first. */
+  list: boolean
+  /** A statement's or subquery's own level, where FROM lists tables. */
+  query: boolean
+  /** In a FROM list, where the next item is a table. */
+  inFrom: boolean
+}
+
+/** Every plain string literal that looks like a workspace data file, and whether the statement reads it. Comments are skipped by the tokenizer. */
 export function pathLiterals(sql: string): PathLiteral[] {
   const tokens = tokenize(sql)
   const out: PathLiteral[] = []
+  const word = (i: number): string => (tokens[i]?.type === 'word' ? tokens[i].text.toLowerCase() : '')
+  const top = (): Frame => ({ fileArg: false, list: false, query: true, inFrom: false })
+  const frames: Frame[] = [top()]
   tokens.forEach((t, i) => {
+    const frame = frames[frames.length - 1]
+    if (t.type === 'lparen') {
+      const query = SELECT_STARTS.has(word(i + 1))
+      // `FROM ('a.parquet' JOIN …)`: parentheses around tables are still the FROM list.
+      const tables = !query && frame.inFrom && (/^(from|join)$/.test(word(i - 1)) || tokens[i - 1]?.text === ',' || tokens[i - 1]?.type === 'lparen')
+      frames.push({ fileArg: READERS.has(word(i - 1)), list: false, query: query || tables, inFrom: tables })
+      return
+    }
+    if (t.text === '[' && t.type === 'punct') {
+      frames.push({ fileArg: frame.fileArg && (tokens[i - 1]?.type === 'lparen' || frame.list), list: true, query: false, inFrom: false })
+      return
+    }
+    if (t.type === 'rparen' || (t.text === ']' && t.type === 'punct')) {
+      if (frames.length > 1) frames.pop()
+      return
+    }
+    if (t.type === 'semicolon') {
+      frames.splice(0, frames.length, top())
+      return
+    }
+    if (t.type === 'word' && frame.query) {
+      const w = t.text.toLowerCase()
+      if (w === 'from' && word(i - 1) !== 'distinct') frame.inFrom = true
+      else if (w === 'join') frame.inFrom = true
+      else if (AFTER_FROM.has(w)) frame.inFrom = false
+      return
+    }
+    // The reader's other arguments (a layer's name, options) are not files; a list's items all are.
+    if (t.text === ',' && frame.fileArg && !frame.list) {
+      frame.fileArg = false
+      return
+    }
     if (t.type !== 'string' || !t.text.startsWith("'") || t.text.length < 2 || !t.text.endsWith("'")) return
     const path = t.text.slice(1, -1).replace(/''/g, "'")
     if (!isWorkspacePath(path)) return
     const prev = tokens[i - 1]
-    const before = tokens[i - 2]
     const asFile =
-      (prev?.type === 'lparen' && before?.type === 'word' && READERS.has(before.text.toLowerCase())) ||
-      (prev?.type === 'word' && /^(from|join)$/i.test(prev.text))
+      (frame.fileArg && (prev?.type === 'lparen' || prev?.text === '[' || prev?.text === ',')) ||
+      (frame.inFrom && (/^(from|join)$/.test(word(i - 1)) || prev?.text === ',' || prev?.type === 'lparen')) ||
+      (frame.query && /^(describe|desc|summarize|table)$/.test(word(i - 1)))
     out.push({ path, from: t.from, to: t.to, asFile })
   })
   return out
 }
 
-/** The distinct workspace paths a statement names, in order. */
+/** The distinct workspace files a statement reads, in order. */
 export function referencedPaths(sql: string): string[] {
-  return [...new Set(pathLiterals(sql).map((l) => l.path))]
+  return [...new Set(pathLiterals(sql).filter((l) => l.asFile).map((l) => l.path))]
 }
 
 export interface Rewritten {
@@ -68,10 +123,10 @@ export interface Rewritten {
   toOriginal(offset: number): number
 }
 
-/** Rewrites each literal whose path is in `registered` to its engine path (`/se-source/ws/<path>`). */
+/** Rewrites each literal that is read as a file and is in `registered` to its engine path (`/se-source/ws/<path>`). */
 export function rewritePaths(sql: string, registered: ReadonlySet<string>): Rewritten {
   const edits: Array<{ from: number; to: number; text: string }> = []
-  for (const l of pathLiterals(sql)) if (registered.has(l.path)) edits.push({ from: l.from, to: l.to, text: `'${(WORKSPACE_DIR + l.path).replace(/'/g, "''")}'` })
+  for (const l of pathLiterals(sql)) if (l.asFile && registered.has(l.path)) edits.push({ from: l.from, to: l.to, text: `'${(WORKSPACE_DIR + l.path).replace(/'/g, "''")}'` })
   if (!edits.length) return { text: sql, toOriginal: (o) => o }
   let text = ''
   let at = 0

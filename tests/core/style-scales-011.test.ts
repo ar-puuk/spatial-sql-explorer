@@ -183,7 +183,7 @@ describe('Conditions (spec 011 US4)', () => {
       ['nope > 1', 0, rc.classes[2].output, 'No column "nope" in this layer.'],
       ['Everything else', 6, 0.5, ''],
     ])
-    expect(computedColumns(style, resolved)).toContainEqual({ name: '__se_cls_strokeWidth', sql: 'CASE WHEN (v > 50) THEN 0 WHEN (v > 20) THEN 1 ELSE -1 END', type: 'INTEGER' })
+    expect(computedColumns(style, resolved)).toContainEqual({ name: '__se_cls_strokeWidth', sql: 'CASE WHEN TRY((v > 50)) THEN 0 WHEN TRY((v > 20)) THEN 1 ELSE -1 END', type: 'INTEGER' })
     const value = channelValue(style, resolved, 'strokeWidth')
     expect(evaluate(value, { __se_cls_strokeWidth: 0 }, 'number')).toBe(4)
     expect(evaluate(value, { __se_cls_strokeWidth: 1 }, 'number')).toBe(2)
