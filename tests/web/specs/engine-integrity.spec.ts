@@ -3,7 +3,7 @@
 // run, and the user is told why. (Test builds serve the engine from
 // /engine-mirror with the same paths and hashes as the CDNs.)
 import { test, expect } from '@playwright/test'
-import { fixture } from './helpers'
+import { fixture, HAS_A5, openFile, status } from './helpers'
 
 test('a tampered engine download is refused with a clear message', async ({ page }) => {
   test.setTimeout(120000)
@@ -23,6 +23,23 @@ test('a tampered extension is refused too', async ({ page }) => {
   await page.goto('/?e2e=1')
   await page.locator('input[type="file"]').setInputFiles(fixture('sample.geojson'))
   await expect(page.getByText(/refused to run its SQL engine: spatial extension .* does not match the expected file/)).toBeVisible({ timeout: 60000 })
+})
+
+// October 2026: DuckDB's server replaced the pinned A5 file by one this engine cannot link.
+test('without the A5 extension files still open, and Bin into cells offers H3 and says why', async ({ page }) => {
+  test.setTimeout(120000)
+  await page.route('**/engine-mirror/query-farm/*/wasm_eh/a5.duckdb_extension.wasm', (route) =>
+    route.fulfill({ body: Buffer.from('another build'), contentType: 'application/wasm' })
+  )
+  await openFile(page, fixture('crashes.geojson'))
+  await page.getByRole('button', { name: 'Bin into cells…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Bin into cells' })
+  await expect(dialog.getByRole('radio', { name: 'H3' })).toHaveAttribute('data-state', 'on')
+  await expect(dialog.getByRole('radio', { name: 'A5' })).toBeDisabled()
+  await expect(dialog.getByText('A5 is not available: its extension could not be loaded.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Keep', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(status(page)).toContainText('rows')
 })
 
 test('no engine downloads beyond the pinned files', async ({ page }) => {
@@ -64,7 +81,7 @@ test('after the first start, the engine starts with the download servers unreach
   await page.locator('input[type="file"]').setInputFiles(fixture('sample.geojson'))
   await page.locator('.canvas-host[data-rendered-features]').waitFor({ state: 'attached', timeout: 60000 })
   await expect.poll(() => cachedNames(page)).toEqual([
-    'a5.duckdb_extension.wasm',
+    ...(HAS_A5 ? ['a5.duckdb_extension.wasm'] : []),
     'duckdb-browser-base.worker.js',
     'duckdb-base.wasm',
     'excel.duckdb_extension.wasm',
@@ -79,7 +96,8 @@ test('after the first start, the engine starts with the download servers unreach
   // No way to reach the engine's servers any more.
   let attempts = 0
   await page.route('**/engine-mirror/**', (route) => {
-    attempts++
+    // Where A5 can't be had it is asked for at every start, and a start without it must still work.
+    if (HAS_A5 || !route.request().url().includes('/a5.')) attempts++
     return route.abort('internetdisconnected')
   })
   await page.reload()
@@ -108,6 +126,6 @@ test('a damaged local copy is noticed and downloaded again', async ({ page }) =>
   await page.reload()
   await page.locator('input[type="file"]').setInputFiles(fixture('sample.geojson'))
   await page.locator('.canvas-host[data-rendered-features]').waitFor({ state: 'attached', timeout: 60000 })
-  // Only the damaged file came from the network again.
-  expect(downloads).toEqual(['duckdb-base.wasm'])
+  // Only the damaged file came from the network again (and A5, where it can't be had: it is asked for at every start).
+  expect(downloads.filter((f) => HAS_A5 || !f.startsWith('a5.'))).toEqual(['duckdb-base.wasm'])
 })

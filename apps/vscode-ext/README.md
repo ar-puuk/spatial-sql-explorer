@@ -118,7 +118,7 @@ or [Open VSX](https://open-vsx.org/extension/arpuuk/spatial-explorer)
   turns the layer into a grid of H3 hexagons or A5 equal-area pentagons, colored by the
   number of features or by the sum, average, minimum, maximum or median of a number column.
   Choose a size (shown in km or miles, with about how many cells it gives) and the map
-  previews it; **Keep** puts the SQL it wrote in the query editor for you to change and
+  previews it (A5 is currently not available on new installations; H3 is); **Keep** puts the SQL it wrote in the query editor for you to change and
   rerun. It uses the rows you are looking at: your column filters and shape filter, and after a query, only the rows
   that query returned. It can use only the selected rows of the layer itself, and a clicked cell shows its id. For lines and polygons, **Every cell touched** counts a
   feature in each cell it touches, and for H3, **Smooth** gives each cell the value of its

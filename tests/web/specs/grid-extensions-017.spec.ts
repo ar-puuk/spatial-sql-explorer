@@ -1,8 +1,9 @@
 // Spec 017: fts, h3 and a5 load with the engine (signature check on) and are callable from SQL.
 import { test, expect } from '@playwright/test'
-import { fixture } from './helpers'
+import { fixture, needsA5 } from './helpers'
 
 test('h3, a5 and fts are loaded and answer in SQL', async ({ page }) => {
+  needsA5()
   test.setTimeout(120000)
   await page.route('https://tiles.openfreemap.org/**', (r) => r.abort())
   const outside: string[] = []

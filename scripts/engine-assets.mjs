@@ -4,7 +4,8 @@
 //   - DuckDB-WASM's worker and wasm, from jsDelivr (byte-identical to npm:
 //     hashed from node_modules);
 //   - the spatial, parquet, json, excel, sqlite_scanner and fts extensions, from extensions.duckdb.org, and
-//     the h3 and a5 community extensions (spec 017), from community-extensions.duckdb.org
+//     the h3 community extension (spec 017), from community-extensions.duckdb.org, and a5 from its publisher's
+//     own repository, duckdb-extensions.query.farm
 //     (not on npm: downloaded once, hashed, and cached for the test mirror);
 //   - sql.js's wasm (the GeoPackage writer), from jsDelivr;
 //   - gdal3.js (GDAL in WebAssembly, LGPL), which reads File Geodatabases (spec 013): its browser and Node entry
@@ -29,6 +30,8 @@ const DUCKDB_VERSION = 'v2.0.1'
 const PLATFORM = 'wasm_eh'
 const OFFICIAL = 'https://extensions.duckdb.org'
 const COMMUNITY = 'https://community-extensions.duckdb.org'
+/** A5's publisher distributes it for DuckDB 2 from its own repository, signed with its own key (user decision 2027-01-01): this one pinned file. */
+const QUERY_FARM = 'https://duckdb-extensions.query.farm'
 /** [name, host]: community extensions are a different host with a different signing key (spec 017). */
 const EXTENSION_HOSTS = [
   ['spatial', OFFICIAL],
@@ -38,12 +41,14 @@ const EXTENSION_HOSTS = [
   ['sqlite_scanner', OFFICIAL],
   ['fts', OFFICIAL],
   ['h3', COMMUNITY],
+  ['a5', QUERY_FARM],
 ]
 const EXTENSIONS = EXTENSION_HOSTS.map(([name]) => name)
 const hostOf = (name) => EXTENSION_HOSTS.find(([n]) => n === name)[1]
 /** Where an extension is kept in the test mirror (official ones keep their old cache path). */
-const subdir = (name) => (hostOf(name) === COMMUNITY ? 'community-extensions' : 'extensions')
-const cachePath = (name) => path.join(CACHE, ...(hostOf(name) === COMMUNITY ? ['community'] : []), DUCKDB_VERSION, PLATFORM, `${name}.duckdb_extension.wasm`)
+const SUBDIR = { [OFFICIAL]: 'extensions', [COMMUNITY]: 'community-extensions', [QUERY_FARM]: 'query-farm' }
+const subdir = (name) => SUBDIR[hostOf(name)]
+const cachePath = (name) => path.join(CACHE, ...(hostOf(name) === OFFICIAL ? [] : [hostOf(name) === COMMUNITY ? 'community' : 'query-farm']), DUCKDB_VERSION, PLATFORM, `${name}.duckdb_extension.wasm`)
 const CACHE = path.join(ROOT, 'scripts', '.engine-cache')
 
 const pkgDir = (name) => {
@@ -102,6 +107,8 @@ const previous = (() => {
 })()
 
 const extensions = {}
+/** Third-party extensions whose published file is no longer the pinned one: left out of the mirror, the pin kept. */
+const unavailable = new Set()
 for (const name of EXTENSIONS) {
   const url = `${hostOf(name)}/${DUCKDB_VERSION}/${PLATFORM}/${name}.duckdb_extension.wasm`
   const cached = cachePath(name)
@@ -110,15 +117,23 @@ for (const name of EXTENSIONS) {
     const res = await fetch(url)
     if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
     buf = Buffer.from(await res.arrayBuffer())
-    fs.mkdirSync(path.dirname(cached), { recursive: true })
-    fs.writeFileSync(cached, buf)
   }
   const hash = sha256(buf)
   // A pinned extension must not change silently: refuse a different file for the same version.
   const was = previous?.extensions?.files?.[name]
   if (was && previous.extensions.duckdb === DUCKDB_VERSION && was.sha256 !== hash) {
+    // The app starts without an optional third-party extension, and the tests that need it are skipped (tests/web/specs/helpers.ts).
+    if (mirror && hostOf(name) !== OFFICIAL) {
+      console.log(`::warning::${name}: ${url} is no longer the pinned file (${was.sha256}); got ${hash}. Left out of the mirror.`)
+      unavailable.add(name)
+      extensions[name] = was
+      continue
+    }
     throw new Error(`${name}: ${url} no longer matches its recorded SHA-256 (${was.sha256}); got ${hash}. Investigate before accepting it.`)
   }
+  // Kept only once it is known to be the pinned file.
+  fs.mkdirSync(path.dirname(cached), { recursive: true })
+  fs.writeFileSync(cached, buf)
   extensions[name] = { url, sha256: hash, bytes: buf.length }
 }
 
@@ -134,7 +149,7 @@ if (mirror) {
   put(sqlWasm.local, `npm/sql.js@${sqljsVersion}/dist/sql-wasm.wasm`)
   for (const r of Object.values(raster)) put(r.local, `npm/${r.pkg}@${r.package}/${r.file}`)
   for (const f of GDAL_FILES) put(gdal[f].local, `npm/gdal3.js@${gdalVersion}/dist/package/${f}`)
-  for (const name of EXTENSIONS) put(cachePath(name), `${subdir(name)}/${DUCKDB_VERSION}/${PLATFORM}/${name}.duckdb_extension.wasm`)
+  for (const name of EXTENSIONS.filter((n) => !unavailable.has(n))) put(cachePath(name), `${subdir(name)}/${DUCKDB_VERSION}/${PLATFORM}/${name}.duckdb_extension.wasm`)
 }
 
 const strip = ({ local: _local, ...rest }) => rest

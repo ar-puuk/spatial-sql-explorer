@@ -113,10 +113,13 @@
           <Segmented
             label="Grid system"
             value={spec.system}
-            options={GRID_SYSTEMS.map((s) => ({ value: s.id, label: s.label, title: bin.support[s.id] ? s.summary : `${s.label} could not be loaded.` }))}
+            options={GRID_SYSTEMS.map((s) => ({ value: s.id, label: s.label, title: bin.support[s.id] ? s.summary : undefined, disabled: !bin.support[s.id] }))}
             onChange={(v) => store.setBinSpec({ system: v as 'h3' | 'a5' })}
           />
           <p class="hint">{system.summary}</p>
+          {#each GRID_SYSTEMS.filter((s) => !bin.support[s.id]) as missing (missing.id)}
+            <p class="hint">{missing.label} is not available: its extension could not be loaded.</p>
+          {/each}
         </div>
       </div>
 

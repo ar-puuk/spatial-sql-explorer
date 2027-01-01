@@ -65,7 +65,8 @@ Everything runs locally, in WebAssembly: your files are never uploaded.
 - **Grid cells**: bin a layer into H3 hexagons or A5 equal-area pentagons, counted
   or averaged per cell, with a live preview, the SQL it writes, and the same
   styling and export as any result. Lines and polygons can count in every cell
-  they touch, and H3 cells can take in their neighbors (smoothing).
+  they touch, and H3 cells can take in their neighbors (smoothing). A5 is
+  currently not available on new installations.
 - **Dot density**: a count drawn as dots placed at random inside its polygons;
   one dot stands for an amount you choose, with up to six columns in their own colors.
   Like the grid cells, it draws the rows you are looking at, so a query or filter narrows it.

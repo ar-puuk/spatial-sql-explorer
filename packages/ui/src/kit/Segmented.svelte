@@ -4,7 +4,7 @@
   import { ToggleGroup } from 'bits-ui'
 
   interface Props {
-    options: Array<{ value: string; label: string; title?: string }>
+    options: Array<{ value: string; label: string; title?: string; disabled?: boolean }>
     value: string
     onChange: (value: string) => void
     label: string
@@ -14,7 +14,7 @@
 
 <ToggleGroup.Root class="se-seg" type="single" {value} onValueChange={(v) => v && onChange(v)} aria-label={label}>
   {#each options as o (o.value)}
-    <ToggleGroup.Item class="se-seg-item" value={o.value} title={o.title}>{o.label}</ToggleGroup.Item>
+    <ToggleGroup.Item class="se-seg-item" value={o.value} title={o.title} disabled={o.disabled}>{o.label}</ToggleGroup.Item>
   {/each}
 </ToggleGroup.Root>
 
@@ -43,7 +43,11 @@
     white-space: nowrap;
     transition: background-color 120ms var(--se-ease), color 120ms var(--se-ease);
   }
-  :global(.se-seg-item:hover) {
+  :global(.se-seg-item[data-disabled]) {
+    color: var(--se-text-muted);
+    cursor: default;
+  }
+  :global(.se-seg-item:hover:not([data-disabled])) {
     color: var(--se-text-primary);
   }
   :global(.se-seg-item[data-state='on']) {

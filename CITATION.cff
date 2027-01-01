@@ -5,8 +5,8 @@ type: software
 authors:
   - family-names: Bhandari
     given-names: Pukar
-version: 1.3.3
-date-released: "2026-12-09"
+version: 1.3.4
+date-released: "2027-01-01"
 doi: 10.5281/zenodo.23931414
 license: MIT
 repository-code: "https://github.com/ar-puuk/spatial-sql-explorer"

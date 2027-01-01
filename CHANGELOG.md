@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.4] - 2027-01-01
+
 ### Security
 
 - **A style file could run SQL when a data file opened.** A condition in a `.qml` next to the data (loaded automatically), or a shared link's query, could hide a second statement that changed the open layer's values in memory. Files on disk were never changed, and the engine's block on file and network access held. Such text is now refused.
@@ -32,6 +34,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Web app.** It starts when the browser blocks its storage; clearing stored layers while one is being read no longer hangs.
 - **An optional engine extension that cannot be loaded** no longer stops every file from opening; only what needs it is not offered.
 - **Cancel opening** answers within about two seconds also while the engine is still starting.
+
+### Known issue
+
+- **The A5 grid is not available on a new installation.** DuckDB's extension server replaced the A5 file this version uses with one that does not work with its engine, so it is refused. Bin into cells offers H3 and says so. An installation that already has the original file keeps A5.
 
 ## [1.3.3] - 2026-12-09
 
