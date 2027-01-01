@@ -993,6 +993,8 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
   }
 
   let filters = $state.raw<ColumnFilter[]>([])
+  /** A column filter or the shape filter is narrowing the rows. */
+  const rowsFiltered = $derived(shapeFilterOn || filters.some((f) => f.valid))
   let filterCounts = $state.raw<{ total: number; matching: number } | null>(null)
   let filtering = $state(false)
   /** Bumps when the displayed rows are narrowed differently (filters, show selected only). */
@@ -1073,7 +1075,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     tableRevision++
     narrowRevision++
     void refreshDraw()
-    if (!qs || (!filters.some((f) => f.valid) && !showSelectedOnly && !shapeFilterOn)) {
+    if (!qs || (!rowsFiltered && !showSelectedOnly)) {
       filterCounts = null
       filtering = false
       return
@@ -1252,7 +1254,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     const layer = displayedLayer
     const facts = querySession?.lastResult
     if (!layer || !facts) return null
-    const narrowedRows = filters.some((f) => f.valid) ? (filterCounts?.matching ?? null) : null
+    const narrowedRows = rowsFiltered ? (filterCounts?.matching ?? null) : null
     const selected = isEmptySelection(selection) ? null : selectionSize(selection, filterCounts?.matching ?? facts.totalRows)
     return planExport($state.snapshot(exportRequest), { sourceName: currentFileName ?? 'layer', layer, facts, scopes: { filtered: narrowedRows, selected } })
   })
@@ -2497,7 +2499,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       return runStartedAt
     },
     get tableTotal() {
-      if (filters.some((f) => f.valid) || showSelectedOnly) return filterCounts?.matching ?? 0
+      if (rowsFiltered || showSelectedOnly) return filterCounts?.matching ?? 0
       return displayedLayer?.totalRows ?? 0
     },
     get tableSort() {

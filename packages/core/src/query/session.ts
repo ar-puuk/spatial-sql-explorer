@@ -2038,15 +2038,16 @@ export class QuerySession {
   /**
    * Spec 008 FR-014: the plan run over its scope's rows. 'all' is the plan
    * as built (every row of the result, whatever the table shows); 'filtered'
-   * and 'selected' read the result with row ids, narrowed by the filters
-   * (and the selection), with the same columns.
+   * reads the rows on show, narrowed as filterCounts counts them; 'selected'
+   * the ticked rows (one a later filter hides is still selected), or every
+   * row on show when all matching rows are selected. The same columns.
    */
   private scopedExport(plan: ExportPlan, selection?: Selection): ExportPlan {
     if (plan.scope === 'all') return plan
     const target = this.pageTarget()
     if (!target) return plan
-    const parts = [this.filterWhere, plan.scope === 'selected' && selection ? selectionPredicate(selection) : null].filter((p): p is string => !!p)
-    const rel = parts.length ? `(SELECT * FROM ${target.relation} WHERE ${parts.map((p) => `(${p})`).join(' AND ')})` : target.relation
+    const ids = plan.scope === 'selected' && selection ? selectionPredicate(selection) : null
+    const rel = ids ? `(SELECT * FROM ${target.relation} WHERE ${ids})` : this.narrowed(target.relation)
     const select = plan.select === '*' ? "COLUMNS(c -> NOT starts_with(c, '__se_'))" : plan.select
     return { ...plan, sql: `SELECT ${select} FROM ${rel}` }
   }
