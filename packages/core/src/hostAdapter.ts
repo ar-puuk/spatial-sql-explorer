@@ -200,7 +200,7 @@ export interface HostAdapter {
 
 /** One piece of the SQL engine: where it comes from and what it must hash to. */
 export interface EngineFileRef {
-  /** e.g. `duckdb-eh.wasm`, `spatial.duckdb_extension.wasm`. */
+  /** e.g. `duckdb-base.wasm`, `spatial.duckdb_extension.wasm`. */
   name: string
   url: string
   sha256: string

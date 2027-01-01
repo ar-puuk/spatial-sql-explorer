@@ -157,7 +157,7 @@ const finiteSql = (id: string): string => `CASE WHEN isfinite(${id}) THEN ${id} 
  */
 const nestedJsonSql = (id: string, type: string): string =>
   FRACTIONAL.test(type)
-    ? `array_to_string(list_transform(regexp_extract_all(CAST(to_json(${id}) AS VARCHAR), '"(?:[^"\\\\]|\\\\.)*"|-?NaN|-?Infinity|[^"NI-]+|-|N|I'), _t -> CASE WHEN _t IN ('NaN', '-NaN', 'Infinity', '-Infinity') THEN 'null' ELSE _t END), '')::JSON`
+    ? `array_to_string(list_transform(regexp_extract_all(CAST(to_json(${id}) AS VARCHAR), '"(?:[^"\\\\]|\\\\.)*"|-?NaN|-?Infinity|[^"NI-]+|-|N|I'), lambda _t: CASE WHEN _t IN ('NaN', '-NaN', 'Infinity', '-Infinity') THEN 'null' ELSE _t END), '')::JSON`
     : `to_json(${id})`
 
 export function planExport(request: ExportRequest, ctx: ExportPlanContext): ExportPlan {

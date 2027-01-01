@@ -59,12 +59,12 @@ function h3Ring(cell: string, res: number): string {
   const centre = `h3_cell_to_lng(${cell})`
   const x = `CAST(split_part(p, ' ', 1) AS DOUBLE)`
   const unwrapped = `${x} + 360 * round((${centre} - ${x}) / 360)`
-  const ring = `'POLYGON((' || list_aggr(list_transform(${vertices}, p -> (${unwrapped}) || ' ' || split_part(p, ' ', 2)), 'string_agg', ',') || '))'`
+  const ring = `'POLYGON((' || list_aggr(list_transform(${vertices}, lambda p: (${unwrapped}) || ' ' || split_part(p, ' ', 2)), 'string_agg', ',') || '))'`
   const wrapped = `((CAST(split_part(p, ' ', 1) AS DOUBLE) + 540) % 360) - 180`
-  const sorted = `list_sort(list_transform(list_slice(${vertices}, 1, -2), p -> {'x': ${wrapped}, 'y': CAST(split_part(p, ' ', 2) AS DOUBLE)}))`
+  const sorted = `list_sort(list_transform(list_slice(${vertices}, 1, -2), lambda p: {'x': ${wrapped}, 'y': CAST(split_part(p, ' ', 2) AS DOUBLE)}))`
   const edge = '(s[-1].y + (s[1].y - s[-1].y) * (180 - s[-1].x) / (s[1].x + 360 - s[-1].x))'
   const pole = `CASE WHEN h3_cell_to_lat(${cell}) > 0 THEN 90 ELSE -90 END`
-  const cap = `list_transform([${sorted}], s -> 'POLYGON((-180 ' || ${edge} || ',' || list_aggr(list_transform(s, q -> q.x || ' ' || q.y), 'string_agg', ',') || ',180 ' || ${edge} || ',180 ' || (${pole}) || ',-180 ' || (${pole}) || ',-180 ' || ${edge} || '))')[1]`
+  const cap = `list_transform([${sorted}], lambda s: 'POLYGON((-180 ' || ${edge} || ',' || list_aggr(list_transform(s, lambda q: q.x || ' ' || q.y), 'string_agg', ',') || ',180 ' || ${edge} || ',180 ' || (${pole}) || ',-180 ' || (${pole}) || ',-180 ' || ${edge} || '))')[1]`
   return `ST_GeomFromText(CASE WHEN ${cell} IN (h3_latlng_to_cell(90, 0, ${res}), h3_latlng_to_cell(-90, 0, ${res})) THEN ${cap} ELSE ${ring} END)`
 }
 
@@ -82,7 +82,7 @@ function lineCells(line: string, edgeKm: number, cellAt: (lon: string, lat: stri
   const along = `1.0 / greatest(1, least(${MAX_LINE_POINTS}, ceil(ST_Length(${line}) / ${stepDeg})))`
   const at = (pt: string) => cellAt(`ST_X(${pt})`, `ST_Y(${pt})`)
   // The vertices too: a corner is where a cell can hold only a sliver of the line.
-  return `list_transform(ST_Dump(ST_LineInterpolatePoints(${line}, ${along}, true)), _q -> ${at('_q.geom')}) || list_transform(ST_Dump(ST_Points(${line})), _v -> ${at('_v.geom')})`
+  return `list_transform(ST_Dump(ST_LineInterpolatePoints(${line}, ${along}, true)), lambda _q: ${at('_q.geom')}) || list_transform(ST_Dump(ST_Points(${line})), lambda _v: ${at('_v.geom')})`
 }
 
 /**
@@ -95,14 +95,14 @@ function sampledPolygonCells(part: string, edgeKm: number, cellAt: (lon: string,
   // A5's cells are irregular pentagons: half an edge missed thin slivers of them.
   const stepDeg = edgeKm / 111.32 / 3
   const at = (pt: string) => cellAt(`ST_X(${pt})`, `ST_Y(${pt})`)
-  const boundary = `flatten(list_transform(ST_Dump(ST_Boundary(${part})), _b -> ${lineCells('_b.geom', edgeKm, cellAt)}))`
+  const boundary = `flatten(list_transform(ST_Dump(ST_Boundary(${part})), lambda _b: ${lineCells('_b.geom', edgeKm, cellAt)}))`
   const box = `{'x0': ST_XMin(${part}), 'y0': ST_YMin(${part}), 'w': ST_XMax(${part}) - ST_XMin(${part}), 'h': ST_YMax(${part}) - ST_YMin(${part})}`
   const cos = `greatest(0.05, cos(radians(CASE WHEN _s.y0 <= 0 AND _s.y0 + _s.h >= 0 THEN 0 ELSE least(abs(_s.y0), abs(_s.y0 + _s.h)) END)))`
   const raw = `((_s.w / (${stepDeg} / ${cos}) + 1) * (_s.h / ${stepDeg} + 1))`
   const grid = `{'x0': _s.x0, 'y0': _s.y0, 'dx': ${stepDeg} / ${cos} * greatest(1, sqrt(${raw} / ${MAX_INTERIOR_POINTS})), 'dy': ${stepDeg} * greatest(1, sqrt(${raw} / ${MAX_INTERIOR_POINTS})), 'w': _s.w, 'h': _s.h}`
   const points = `ST_Point(_gr.x0 + (_k % (CAST(ceil(_gr.w / _gr.dx) AS BIGINT) + 1)) * _gr.dx, _gr.y0 + (_k // (CAST(ceil(_gr.w / _gr.dx) AS BIGINT) + 1)) * _gr.dy)`
-  const interior = `list_transform(list_filter(list_transform(range((CAST(ceil(_gr.w / _gr.dx) AS BIGINT) + 1) * (CAST(ceil(_gr.h / _gr.dy) AS BIGINT) + 1)), _k -> ${points}), _pt -> ST_Contains(${part}, _pt)), _pt -> ${at('_pt')})`
-  return `list_distinct(${boundary} || list_transform(list_transform([${box}], _s -> ${grid}), _gr -> ${interior})[1])`
+  const interior = `list_transform(list_filter(list_transform(range((CAST(ceil(_gr.w / _gr.dx) AS BIGINT) + 1) * (CAST(ceil(_gr.h / _gr.dy) AS BIGINT) + 1)), lambda _k: ${points}), lambda _pt: ST_Contains(${part}, _pt)), lambda _pt: ${at('_pt')})`
+  return `list_distinct(${boundary} || list_transform(list_transform([${box}], lambda _s: ${grid}), lambda _gr: ${interior})[1])`
 }
 
 /**
@@ -113,7 +113,7 @@ function sampledPolygonCells(part: string, edgeKm: number, cellAt: (lon: string,
 function coverOf(geom: string, edgeKm: number, polygon: (part: string) => string, cellAt: (lon: string, lat: string) => string): string {
   const at = (pt: string) => cellAt(`ST_X(${pt})`, `ST_Y(${pt})`)
   const poly = `CASE WHEN len(${polygon('_d.geom')}) > 0 THEN ${polygon('_d.geom')} ELSE [${at('ST_Centroid(_d.geom)')}] END`
-  return `list_distinct(flatten(list_transform(ST_Dump(${geom}), _d -> CASE ST_GeometryType(_d.geom)::VARCHAR WHEN 'POLYGON' THEN ${poly} WHEN 'LINESTRING' THEN ${lineCells('_d.geom', edgeKm, cellAt)} ELSE [${at('_d.geom')}] END)))`
+  return `list_distinct(flatten(list_transform(ST_Dump(${geom}), lambda _d: CASE ST_GeometryType(_d.geom)::VARCHAR WHEN 'POLYGON' THEN ${poly} WHEN 'LINESTRING' THEN ${lineCells('_d.geom', edgeKm, cellAt)} ELSE [${at('_d.geom')}] END)))`
 }
 
 export const GRID_SYSTEMS: readonly GridSystem[] = [

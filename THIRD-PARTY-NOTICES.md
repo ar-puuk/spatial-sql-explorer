@@ -8,7 +8,7 @@ redistributed; see "Fetched at runtime, not bundled" at the end.
 
 ---
 
-## DuckDB-Wasm 1.33.1-dev65.0 (includes DuckDB 1.5.6)
+## DuckDB-Wasm 1.33.1-dev136.0 (includes DuckDB 2.0.1)
 
 Embedded SQL engine for every file read. The JavaScript bindings are bundled;
 the WebAssembly module and its worker script are downloaded at runtime from
@@ -3733,7 +3733,7 @@ OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED O
 These are downloaded by the running app and are not redistributed with it.
 They are listed for transparency and attribution.
 
-- **DuckDB-Wasm engine files** (MIT, see above): `duckdb-eh.wasm` and its
+- **DuckDB-Wasm engine files** (MIT, see above): `duckdb-base.wasm` and its
   worker, from `cdn.jsdelivr.net` (`@duckdb/duckdb-wasm`, pinned version).
 - **DuckDB extensions** (MIT), from `extensions.duckdb.org`, pinned to the
   engine's DuckDB release:

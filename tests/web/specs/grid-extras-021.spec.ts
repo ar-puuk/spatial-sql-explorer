@@ -127,7 +127,7 @@ test.describe('smoothing (spec 021)', () => {
   async function twoCells(run: (sql: string) => Promise<Row[]>, system: 'h3' | 'a5'): Promise<void> {
     const centre = (cell: string) => (system === 'h3' ? `ST_Point(h3_cell_to_lng(${cell}), h3_cell_to_lat(${cell}))` : `ST_Centroid(a5_cell_to_geometry(${cell}))`)
     const A = system === 'h3' ? 'h3_latlng_to_cell(47.0, 8.0, 6)' : 'a5_lonlat_to_cell(8.0, 47.0, 8)'
-    const B = system === 'h3' ? `h3_grid_ring(${A}, 1)[1]` : `list_filter(a5_grid_disk(${A}, 1), c -> c != ${A})[1]`
+    const B = system === 'h3' ? `h3_grid_ring(${A}, 1)[1]` : `list_filter(a5_grid_disk(${A}, 1), lambda c: c != ${A})[1]`
     await run(
       `CREATE OR REPLACE TEMP TABLE shapes AS
        SELECT ${centre(A)} AS geom, 10.0 AS v FROM range(3) UNION ALL SELECT ${centre(B)}, 20.0 FROM range(2)`

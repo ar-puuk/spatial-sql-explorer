@@ -40,7 +40,7 @@ const SENTINEL_WASM_URL = 'https://duckdb-wasm.local/module.wasm'
  * URLs and instantiates `AsyncDuckDB`. Never lets the worker fetch anything
  * itself — see the module doc comment above.
  */
-export async function createDuckDb(assets: DuckDbAssetUrls): Promise<duckdb.AsyncDuckDB> {
+export async function createDuckDb(assets: DuckDbAssetUrls): Promise<{ db: duckdb.AsyncDuckDB; serveVerified: ServeVerified }> {
   const { worker: workerFile, wasm: wasmFile } = ENGINE_ASSETS.duckdb
   // Both downloads at once; neither runs unless its hash matches.
   const [workerBytes, wasmVerified] = await Promise.all([
@@ -75,14 +75,25 @@ const __telemetry = /(^|\\.)query-farm\\.services$/i;
 const __blocked = (u) => { try { return __telemetry.test(new URL(String(u), self.location.href).hostname); } catch { return false; } };
 const __origOpen = XMLHttpRequest.prototype.open;
 const __origSend = XMLHttpRequest.prototype.send;
+// Extensions come only from the bytes the page has checked against their hashes (loadExtensions): the engine's own request
+// for one is answered with them, and refused when there are none.
+const __verified = new Map();
+self.addEventListener('message', (e) => {
+  if (!e || !e.data || !e.data.__verifiedExtension) return;
+  e.stopImmediatePropagation();
+  __verified.set(e.data.__verifiedExtension.url, e.data.__verifiedExtension.blobUrl);
+});
+const __extensionHost = /(^|\\.)(community-)?extensions\\.duckdb\\.org$/i;
+const __isExtension = (u) => { try { return __extensionHost.test(new URL(String(u), self.location.href).hostname); } catch { return false; } };
 XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-  this.__blocked = __blocked(url);
-  return __origOpen.call(this, method, url, ...rest);
+  const verified = __verified.get(String(url));
+  this.__blocked = __blocked(url) || (!verified && __isExtension(url));
+  return __origOpen.call(this, method, verified || url, ...rest);
 };
 XMLHttpRequest.prototype.send = function (...args) {
   // Nothing is sent: it fails the way an unreachable host does (a NetworkError), which the extension tolerates.
   // (Sending the POST to a dead blob: URL instead never returned in Firefox, and the engine hung loading a5.)
-  if (this.__blocked) throw new DOMException('blocked: telemetry', 'NetworkError');
+  if (this.__blocked) throw new DOMException('blocked', 'NetworkError');
   return __origSend.apply(this, args);
 };
 // The engine's note that it runs without progress tracking is intended (TransformStream is switched off above).
@@ -91,7 +102,7 @@ console.warn = (...args) => { if (!String(args[0]).startsWith('instantiating wit
 const __origFetch = self.fetch.bind(self);
 self.fetch = async (input, init) => {
   const url = typeof input === 'string' ? input : input.url;
-  if (__blocked(url)) throw new TypeError('blocked: telemetry');
+  if (__blocked(url) || __isExtension(url)) throw new TypeError('blocked');
   if (url && url.indexOf('${SENTINEL_WASM_URL}') !== -1) {
     const bytes = await __duckdbWasmBytesPromise;
     return new Response(bytes, { status: 200, headers: { 'Content-Type': 'application/wasm' } });
@@ -114,7 +125,7 @@ ${workerScriptText}
   // downloaded a whole 762 MB file instead; this makes a server without
   // range support fail loudly rather than fall back to a full read.
   await db.open({ filesystem: { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false } })
-  return db
+  return { db, serveVerified: (url, blobUrl) => worker.postMessage({ __verifiedExtension: { url, blobUrl } }) }
 }
 
 /**
@@ -123,9 +134,13 @@ ${workerScriptText}
  * research §15). Shells' CSP `connect-src` must allow extensions.duckdb.org and community-extensions.duckdb.org
  * (and `blob:`, which the worker reads the verified bytes from).
  */
-export async function loadSpatialExtension(conn: duckdb.AsyncDuckDBConnection, assets: DuckDbAssetUrls = {}, downloads: ExtensionDownloads = startExtensionDownloads(assets)): Promise<void> {
-  await loadExtensions(conn, downloads)
+export async function loadSpatialExtension(conn: duckdb.AsyncDuckDBConnection, downloads: ExtensionDownloads, serveVerified: ServeVerified): Promise<void> {
+  await loadExtensions(conn, downloads, serveVerified)
 }
+
+/** Tells the engine's worker to answer a request for `url` with the verified bytes at `blobUrl`. */
+type ServeVerified = (url: string, blobUrl: string) => void
+const COMMUNITY_HOST = 'https://community-extensions.duckdb.org/'
 
 type ExtensionDownloads = Array<[ExtensionName, Promise<ArrayBuffer>]>
 
@@ -145,7 +160,7 @@ function startExtensionDownloads(assets: DuckDbAssetUrls): ExtensionDownloads {
 }
 
 /** Extensions the app can start without: only spatial and parquet are required. */
-const OPTIONAL_EXTENSIONS: ReadonlySet<ExtensionName> = new Set(['json', 'excel', 'sqlite_scanner', 'fts', 'h3', 'a5'])
+const OPTIONAL_EXTENSIONS: ReadonlySet<string> = new Set(['json', 'excel', 'sqlite_scanner', 'fts', 'h3', 'a5'])
 
 /**
  * Spec 008 research §15: spatial, parquet and json, each downloaded and
@@ -154,7 +169,7 @@ const OPTIONAL_EXTENSIONS: ReadonlySet<ExtensionName> = new Set(['json', 'excel'
  * ignores it). DuckDB's own autoinstall/autoload are off first, so nothing
  * is fetched behind the check; its signature check stays on.
  */
-async function loadExtensions(conn: duckdb.AsyncDuckDBConnection, downloads: ExtensionDownloads): Promise<void> {
+async function loadExtensions(conn: duckdb.AsyncDuckDBConnection, downloads: ExtensionDownloads, serveVerified: ServeVerified): Promise<void> {
   await conn.query('SET autoinstall_known_extensions = false')
   await conn.query('SET autoload_known_extensions = false')
   const release = String((await conn.query('SELECT library_version AS v FROM pragma_version()')).toArray()[0]?.toJSON().v ?? '')
@@ -166,6 +181,7 @@ async function loadExtensions(conn: duckdb.AsyncDuckDBConnection, downloads: Ext
   // conversion" on every GeoParquet whose CRS is OGC:CRS84 (the GeoParquet
   // default). Order matters: the same call after LOAD spatial is the bug.
   await conn.query('SELECT count(*) FROM duckdb_coordinate_systems()')
+  const files = ENGINE_ASSETS.extensions.files
   // The downloads are already under way (startExtensionDownloads); loads are in order.
   for (const [name, download] of downloads) {
     let bytes: ArrayBuffer
@@ -179,7 +195,19 @@ async function loadExtensions(conn: duckdb.AsyncDuckDBConnection, downloads: Ext
     }
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }))
     try {
+      if (files[name].url.startsWith(COMMUNITY_HOST)) {
+        // DuckDB 2 accepts a community signature only for an extension loaded by its repository's name. The engine then asks
+        // for the address itself: the worker answers with the verified bytes (and refuses any other extension download).
+        serveVerified(files[name].url, url)
+        await conn.query(`INSTALL ${name} FROM community`)
+        await conn.query(`LOAD ${name} FROM community`)
+        continue
+      }
       await conn.query(`LOAD '${url}#/${name}.duckdb_extension.wasm'`)
+    } catch (err) {
+      // An optional one the engine refuses (a wrong build, say) must not keep every file from opening.
+      if (!OPTIONAL_EXTENSIONS.has(name)) throw err
+      console.warn(`Spatial Explorer: the ${name} extension could not be loaded; what needs it is not offered.`, err)
     } finally {
       URL.revokeObjectURL(url)
     }
@@ -235,11 +263,11 @@ export function getDuckDb(assets: DuckDbAssetUrls): Promise<duckdb.AsyncDuckDB> 
     // The extensions download while the engine itself downloads and compiles.
     const downloads = startExtensionDownloads(assets)
     const attempt = (async () => {
-      const db = await createDuckDb(assets)
+      const { db, serveVerified } = await createDuckDb(assets)
       try {
         const conn = await db.connect()
         try {
-          await loadSpatialExtension(conn, assets, downloads)
+          await loadSpatialExtension(conn, downloads, serveVerified)
           // e2e only (spec 007 out-of-memory tests): a smaller engine. Must
           // precede the lockdown, which locks the configuration.
           const memoryLimit = testOverrides().memoryLimit

@@ -24,8 +24,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-/** The DuckDB release inside @duckdb/duckdb-wasm 1.33.1-dev65.0 (checked against `pragma_version()` at start-up). */
-const DUCKDB_VERSION = 'v1.5.6'
+/** The DuckDB release inside @duckdb/duckdb-wasm 1.33.1-dev136.0 (checked against `pragma_version()` at start-up). */
+const DUCKDB_VERSION = 'v2.0.1'
 const PLATFORM = 'wasm_eh'
 const OFFICIAL = 'https://extensions.duckdb.org'
 const COMMUNITY = 'https://community-extensions.duckdb.org'
@@ -38,7 +38,6 @@ const EXTENSION_HOSTS = [
   ['sqlite_scanner', OFFICIAL],
   ['fts', OFFICIAL],
   ['h3', COMMUNITY],
-  ['a5', COMMUNITY],
 ]
 const EXTENSIONS = EXTENSION_HOSTS.map(([name]) => name)
 const hostOf = (name) => EXTENSION_HOSTS.find(([n]) => n === name)[1]
@@ -66,8 +65,8 @@ const npmFile = (dir, pkg, ver, file) => {
   return { url: `https://cdn.jsdelivr.net/npm/${pkg}@${ver}/dist/${file}`, sha256: sha256(buf), bytes: buf.length, local: path.join(dir, 'dist', file) }
 }
 
-const worker = npmFile(duckdbDir, '@duckdb/duckdb-wasm', duckdbVersion, 'duckdb-browser-eh.worker.js')
-const wasm = npmFile(duckdbDir, '@duckdb/duckdb-wasm', duckdbVersion, 'duckdb-eh.wasm')
+const worker = npmFile(duckdbDir, '@duckdb/duckdb-wasm', duckdbVersion, 'duckdb-browser-base.worker.js')
+const wasm = npmFile(duckdbDir, '@duckdb/duckdb-wasm', duckdbVersion, 'duckdb-base.wasm')
 const sqlWasm = npmFile(sqljsDir, 'sql.js', sqljsVersion, 'sql-wasm.wasm')
 const gdalDir = pkgDir('gdal3.js')
 const gdalVersion = version(gdalDir)
@@ -130,8 +129,8 @@ if (mirror) {
     fs.mkdirSync(path.dirname(to), { recursive: true })
     fs.copyFileSync(from, to)
   }
-  put(worker.local, `npm/@duckdb/duckdb-wasm@${duckdbVersion}/dist/duckdb-browser-eh.worker.js`)
-  put(wasm.local, `npm/@duckdb/duckdb-wasm@${duckdbVersion}/dist/duckdb-eh.wasm`)
+  put(worker.local, `npm/@duckdb/duckdb-wasm@${duckdbVersion}/dist/duckdb-browser-base.worker.js`)
+  put(wasm.local, `npm/@duckdb/duckdb-wasm@${duckdbVersion}/dist/duckdb-base.wasm`)
   put(sqlWasm.local, `npm/sql.js@${sqljsVersion}/dist/sql-wasm.wasm`)
   for (const r of Object.values(raster)) put(r.local, `npm/${r.pkg}@${r.package}/${r.file}`)
   for (const f of GDAL_FILES) put(gdal[f].local, `npm/gdal3.js@${gdalVersion}/dist/package/${f}`)
