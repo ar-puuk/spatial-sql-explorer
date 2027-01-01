@@ -88,6 +88,21 @@ test('Filter by shape: the table, the count and the exported file agree', async 
   }
 })
 
+test('Selected exports exactly the ticked rows, also one a later filter hides', async ({ page }) => {
+  await openFile(page, roads, '?e2e=1')
+  const boxes = grid(page).locator('tbody input[type="checkbox"]')
+  await boxes.nth(0).click()
+  await boxes.nth(1).click()
+  await expect(page.getByRole('group', { name: 'Selection' })).toContainText('2 selected')
+  await grid(page).getByRole('textbox', { name: 'Filter id', exact: true }).fill('1')
+  await expect(page.locator('.drawer-header > .count')).toHaveText(/ of 2,000 rows$/)
+  await page.getByRole('button', { name: 'Export data…' }).click()
+  await exportDialog(page).getByRole('radio', { name: 'Selected (2)' }).click()
+  const { bytes } = await exportVia(page, { format: 'GeoJSON' })
+  const ids = (JSON.parse(bytes.toString('utf8')) as { features: Array<{ properties: { id: number } }> }).features.map((f) => f.properties.id)
+  expect(ids).toEqual([1, 2])
+})
+
 test.describe('a file opened while another is still opening', () => {
   const input = (page: Page) => page.locator('input[type="file"]').first()
 

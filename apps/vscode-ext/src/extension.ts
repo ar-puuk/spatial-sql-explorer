@@ -42,7 +42,7 @@ type WebviewToHostMessage =
   | { type: 'selectionChanged'; id: string | number | null }
   | { type: 'viewState'; basemapId: string; appearance: string; basemapNotice: string | null; sourceChanged: boolean }
   | { type: 'reloadSource' }
-  | { type: 'requestBytes'; reason: string }
+  | { type: 'requestBytes'; reason: string; transferId: number }
   | { type: 'openState'; state: unknown }
   | { type: 'mapViewState'; state: unknown }
   | { type: 'queryState'; state: unknown }
@@ -448,7 +448,7 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
       } else if (msg.type === 'requestBytes') {
         // Spec 007 FR-015: partial reads failed in this window; send the whole file.
         log(`${path.posix.basename(document.uri.path)}: reading the whole file (${msg.reason}).`)
-        void this.sendWholeFile(panel)
+        void this.sendWholeFile(panel, msg.transferId)
       } else if (msg.type === 'openState') {
         lastOpenState = msg.state
       } else if (msg.type === 'mapViewState') {
@@ -727,19 +727,20 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
   }
 
   /** The whole-file transfer (spec 001's protocol): the fallback when partial reads fail, and FlatGeobuf "load for queries". */
-  private async sendWholeFile(panel: vscode.WebviewPanel): Promise<void> {
+  private async sendWholeFile(panel: vscode.WebviewPanel, transferId: number): Promise<void> {
     const source = this.sources.get(panel)
     if (!source) return
     try {
       for (const file of source.files) {
         const bytes = await vscode.workspace.fs.readFile(file.uri)
-        await this.sendFile(panel, file.name, bytes, file.isPrimary)
+        await this.sendFile(panel, transferId, file.name, bytes, file.isPrimary)
       }
       source.chunksSent = true
-      await panel.webview.postMessage({ type: 'initFilesDone' })
+      await panel.webview.postMessage({ type: 'initFilesDone', transferId })
     } catch (err) {
       await panel.webview.postMessage({
-        type: 'triggerError',
+        type: 'initFilesFailed',
+        transferId,
         message: `Could not read "${path.basename(source.documentUri.fsPath)}": ${err instanceof Error ? err.message : String(err)}`,
       })
     }
@@ -777,15 +778,15 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
     return { bytes: stats?.bytes ?? 0, requests: stats?.requests ?? 0, size: stats?.size ?? 0, chunksSent: source.chunksSent }
   }
 
-  private async sendFile(panel: vscode.WebviewPanel, fileName: string, bytes: Uint8Array, isPrimary: boolean): Promise<void> {
+  private async sendFile(panel: vscode.WebviewPanel, transferId: number, fileName: string, bytes: Uint8Array, isPrimary: boolean): Promise<void> {
     const totalBytes = bytes.byteLength
     const chunkCount = Math.max(1, Math.ceil(totalBytes / CHUNK_BYTES))
-    await panel.webview.postMessage({ type: 'initFileStart', fileName, totalBytes, chunkCount, isPrimary })
+    await panel.webview.postMessage({ type: 'initFileStart', transferId, fileName, totalBytes, isPrimary })
     for (let i = 0; i < chunkCount; i++) {
       const start = i * CHUNK_BYTES
       const end = Math.min(start + CHUNK_BYTES, totalBytes)
       const chunkBase64 = Buffer.from(bytes.buffer, bytes.byteOffset + start, end - start).toString('base64')
-      await panel.webview.postMessage({ type: 'initFileChunk', fileName, index: i, bytesBase64: chunkBase64 })
+      await panel.webview.postMessage({ type: 'initFileChunk', transferId, fileName, bytesBase64: chunkBase64 })
     }
   }
 

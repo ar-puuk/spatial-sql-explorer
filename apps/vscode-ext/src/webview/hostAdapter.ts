@@ -3,7 +3,7 @@
 // contracts/host-webview-protocol.md. packages/core and packages/ui never
 // see any of this — they only see the HostAdapter interface.
 import { setTestOverrides, RangeNotSupportedError, type FileSource, type HostAdapter, type OpenedFileRef, type SaveResult, type StatusFields, type ThemeKind, type SaveOptions, type TestOverrides, type EngineFileRef, type WorkspaceResolution, type GdbCallOptions, type GdbCatalog, type GdbConverted, type GdbError, type GdbHost, type GdbLayerInfo, type GdbProgress, GdbError as GdbErrorClass } from '@spatial-explorer/core'
-import { completedBytes, incomingFile, receiveChunk, type IncomingFile } from './fileTransfer.js'
+import { FileTransfer, isTransferMessage, type TransferMessage } from './fileTransfer.js'
 
 declare function acquireVsCodeApi(): {
   postMessage(msg: unknown): void
@@ -80,17 +80,19 @@ const infoPromise = new Promise<FileSourceInfo>((resolve, reject) => {
 // The whole-file transfer (spec 001's chunk protocol), requested on demand:
 // the fallback when partial reads fail, or FlatGeobuf "load for queries".
 // Every request is a fresh transfer: the engine takes (detaches) the buffers.
-let pendingFiles: Map<string, IncomingFile> | null = null
+let transfer: FileTransfer | null = null
+let lastTransferId = 0
 let wholeResolve: ((source: FileSource) => void) | null = null
 let wholeReject: ((err: Error) => void) | null = null
 
 function requestWholeTransfer(reason: string): Promise<FileSource> {
-  pendingFiles = new Map()
+  const current = new FileTransfer(++lastTransferId)
+  transfer = current
   const promise = new Promise<FileSource>((resolve, reject) => {
     wholeResolve = resolve
     wholeReject = reject
   })
-  post({ type: 'requestBytes', reason })
+  post({ type: 'requestBytes', reason, transferId: current.id })
   return promise
 }
 
@@ -152,11 +154,14 @@ function bytesSource(files: Array<{ name: string; isPrimary: boolean; bytes: Uin
  * file too large for this window's memory) fails the open: thrown in the
  * message listener, it would leave the open waiting forever.
  */
-function transferStep(step: () => void): void {
+function receiveTransfer(msg: TransferMessage): void {
   try {
-    step()
+    const files = transfer?.take(msg)
+    if (!files) return
+    transfer = null
+    wholeResolve?.(bytesSource(files))
   } catch (err) {
-    pendingFiles = null
+    transfer = null
     wholeReject?.(new Error(`The file could not be transferred: ${err instanceof Error ? err.message : String(err)}`))
   }
 }
@@ -221,11 +226,6 @@ window.addEventListener('message', (event: MessageEvent) => {
     placeSearchEnabled?: boolean
     primaryFileName?: string
     primaryFileUri?: string
-    fileName?: string
-    totalBytes?: number
-    isPrimary?: boolean
-    index?: number
-    bytesBase64?: string
     message?: string
     requestId?: number
     result?: unknown
@@ -240,6 +240,11 @@ window.addEventListener('message', (event: MessageEvent) => {
   if (msg.type === 'requestResult' && msg.requestId !== undefined) {
     pendingRequests.get(msg.requestId)?.(msg.result)
     pendingRequests.delete(msg.requestId)
+    return
+  }
+
+  if (isTransferMessage(msg)) {
+    receiveTransfer(msg)
     return
   }
 
@@ -259,18 +264,6 @@ window.addEventListener('message', (event: MessageEvent) => {
     const info = event.data as FileSourceInfo
     if (info.testOverrides && Object.keys(info.testOverrides).length) setTestOverrides(info.testOverrides as TestOverrides)
     infoResolve?.(info)
-  } else if (msg.type === 'initFileStart' && msg.fileName) {
-    const { fileName, isPrimary, totalBytes } = msg
-    transferStep(() => pendingFiles?.set(fileName, incomingFile(fileName, !!isPrimary, totalBytes ?? 0)))
-  } else if (msg.type === 'initFileChunk' && msg.fileName && msg.bytesBase64 !== undefined) {
-    const file = pendingFiles?.get(msg.fileName)
-    const { bytesBase64 } = msg
-    if (file) transferStep(() => receiveChunk(file, bytesBase64))
-  } else if (msg.type === 'initFilesDone') {
-    const files = pendingFiles ? [...pendingFiles.values()] : []
-    // Let go of the bytes here: the open owns them now.
-    pendingFiles = null
-    if (files.length > 0) transferStep(() => wholeResolve?.(bytesSource(files.map((f) => ({ name: f.name, isPrimary: f.isPrimary, bytes: completedBytes(f) })))))
   } else if (msg.type === 'preferences') {
     placeSearchEnabled = msg.placeSearchEnabled
     preferenceListeners.forEach((cb) => cb())

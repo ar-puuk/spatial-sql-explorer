@@ -2315,6 +2315,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       // One file per viewer: the previous file's views, tables and session
       // go before the next file's `layer` view is created.
       await previousSession?.dispose().catch(() => {})
+      if (open.cancelled) throw new QueryCancelledError()
       openStartedAt = performance.now()
       openPhase = 'registering'
       if (formatFromFileName(ref.displayName) === 'pmtiles') {
@@ -2361,6 +2362,8 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
           },
           onCancelHandle: (interrupt) => {
             open.interrupt = interrupt
+            // Cancelled before there was anything to interrupt.
+            if (open.cancelled) void interrupt().catch(() => {})
           },
           isCancelled: () => open.cancelled,
         },

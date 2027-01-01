@@ -1,29 +1,51 @@
 // The receiving end of a whole-file transfer (spec 001's chunk protocol): the
-// extension host sends a file as base64 chunks, in order, each one encoded on
-// its own. They are decoded as they arrive: joined first, the padding that
+// extension host sends each file as base64 chunks, in order, each one encoded
+// on its own. They are decoded as they arrive: joined first, the padding that
 // ends each chunk would make the text invalid (and very long).
 
-export interface IncomingFile {
-  readonly name: string
-  readonly isPrimary: boolean
-  readonly bytes: Uint8Array
-  received: number
+/** Every message names the request it answers: a transfer nobody waits for any more may still be sending. */
+export type TransferMessage =
+  | { type: 'initFileStart'; transferId: number; fileName: string; totalBytes: number; isPrimary: boolean }
+  | { type: 'initFileChunk'; transferId: number; fileName: string; bytesBase64: string }
+  | { type: 'initFilesDone'; transferId: number }
+  | { type: 'initFilesFailed'; transferId: number; message: string }
+
+export const isTransferMessage = (msg: { type: string }): msg is TransferMessage => /^initFile(Start|Chunk|sDone|sFailed)$/.test(msg.type)
+
+export interface ReceivedFile {
+  name: string
+  isPrimary: boolean
+  bytes: Uint8Array
 }
 
-export function incomingFile(name: string, isPrimary: boolean, totalBytes: number): IncomingFile {
-  return { name, isPrimary, bytes: new Uint8Array(totalBytes), received: 0 }
-}
+export class FileTransfer {
+  private readonly files = new Map<string, ReceivedFile & { received: number }>()
 
-/** Decodes the next chunk into the file. Throws on invalid base64, or more bytes than announced. */
-export function receiveChunk(file: IncomingFile, base64: string): void {
-  const binary = atob(base64)
-  if (file.received + binary.length > file.bytes.length) throw new Error(`${file.name} arrived larger than announced`)
-  for (let i = 0; i < binary.length; i++) file.bytes[file.received + i] = binary.charCodeAt(i)
-  file.received += binary.length
-}
+  constructor(readonly id: number) {}
 
-/** The whole file, or an error when part of it never arrived. */
-export function completedBytes(file: IncomingFile): Uint8Array {
-  if (file.received !== file.bytes.length) throw new Error(`only ${file.received} of ${file.bytes.length} bytes of ${file.name} arrived`)
-  return file.bytes
+  /**
+   * Takes one message; returns the files once all have arrived, else null. Messages of another transfer are ignored.
+   * Throws when this one can't be completed: the host failed, a chunk is damaged, or bytes are missing or too many.
+   */
+  take(msg: TransferMessage): ReceivedFile[] | null {
+    if (msg.transferId !== this.id) return null
+    if (msg.type === 'initFilesFailed') throw new Error(msg.message)
+    if (msg.type === 'initFileStart') {
+      this.files.set(msg.fileName, { name: msg.fileName, isPrimary: msg.isPrimary, bytes: new Uint8Array(msg.totalBytes), received: 0 })
+      return null
+    }
+    if (msg.type === 'initFileChunk') {
+      const file = this.files.get(msg.fileName)
+      if (!file) throw new Error(`${msg.fileName} was not announced`)
+      const binary = atob(msg.bytesBase64)
+      if (file.received + binary.length > file.bytes.length) throw new Error(`${file.name} arrived larger than announced`)
+      for (let i = 0; i < binary.length; i++) file.bytes[file.received + i] = binary.charCodeAt(i)
+      file.received += binary.length
+      return null
+    }
+    return [...this.files.values()].map(({ received, ...file }) => {
+      if (received !== file.bytes.length) throw new Error(`only ${received} of ${file.bytes.length} bytes of ${file.name} arrived`)
+      return file
+    })
+  }
 }
