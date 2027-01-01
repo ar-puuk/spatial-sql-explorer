@@ -369,7 +369,7 @@ export class PrintComposer {
           if (r && 'points' in r) chart = { title: title(l.chartTitle), position: l.chartPosition, data: { kind: 'line', points: r.points, min: r.min, max: r.max, length: r.length, color: colors(1)[0] } }
         }
       } else if (l.chartCategoryField && (l.chartAggregation === 'count' || l.chartValueField)) {
-        const rows = (await store.printBlock({ kind: 'groups', category: l.chartCategoryField, valueField: l.chartAggregation === 'count' ? null : l.chartValueField, ...chartScope })) as GroupRow[] | null
+        const rows = (await store.printBlock({ kind: 'groups', category: l.chartCategoryField, valueField: l.chartAggregation === 'count' ? null : l.chartValueField, aggregation: l.chartType === 'pie' && l.chartAggregation === 'mean' ? 'sum' : l.chartAggregation, ...chartScope })) as GroupRow[] | null
         if (rows && Array.isArray(rows)) {
           if (l.chartType === 'pie') {
             const pie = pieData(rows, l.chartAggregation)

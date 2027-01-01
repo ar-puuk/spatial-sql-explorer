@@ -122,7 +122,7 @@ suite('Spec 002 US2: errors, refusals and cancel in VS Code', () => {
     await openAndWait('sample.gpkg')
     const s = await run("COPY layer TO 'x.csv'")
     assert.strictEqual(s?.phase, 'refused')
-    assert.strictEqual(s?.refusedReason, "Exporting results isn't available yet.")
+    assert.strictEqual(s?.refusedReason, 'Queries here only read. To save a result as a file, use Export in the bottom panel.')
   })
 
   test('an engine error reports its position', async function () {

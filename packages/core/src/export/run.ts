@@ -94,6 +94,23 @@ async function emptyGeometries(conn: AsyncDuckDBConnection, plan: ExportPlan, is
   return Number(row.n)
 }
 
+/** Rows of an X/Y file whose geometry is more than one point. */
+async function manyPointRows(conn: AsyncDuckDBConnection, plan: ExportPlan, isCancelled: () => boolean): Promise<number> {
+  if (plan.format !== 'csv' || plan.csvGeometry !== 'xy' || !plan.includeGeometry || !plan.geometryColumn) return 0
+  // The plan's own rows (narrowed to the filter or the selection), with the geometry as it is.
+  const from = plan.sql.slice(`SELECT ${plan.select} FROM `.length)
+  const row = await singleRow<{ n: bigint | number }>(conn, `SELECT count(*) AS n FROM ${from} WHERE ST_NPoints("${plan.geometryColumn.replace(/"/g, '""')}") > 1`, isCancelled)
+  return Number(row.n)
+}
+
+/** Whether a shape has heights: its first place has more than two numbers. */
+function hasHeights(g: Geometry): boolean {
+  if (g.type === 'GeometryCollection') return g.geometries.some(hasHeights)
+  let c: unknown = g.coordinates
+  while (Array.isArray(c) && Array.isArray(c[0])) c = c[0]
+  return Array.isArray(c) && c.length > 2
+}
+
 function exactNotices(plan: ExportPlan, empty: number): string[] {
   const generic = /^Rows without valid geometry|^\d+ rows? (has|have) no valid geometry/
   const rest = plan.notices.filter((n) => !generic.test(n))
@@ -134,10 +151,11 @@ async function writerFor(db: AsyncDuckDB, conn: AsyncDuckDBConnection, plan: Exp
  * turn between batches). Geometry arrives as GeoJSON text, nested values as
  * JSON text under a marked name; both are parsed here.
  */
-async function runWriter(conn: AsyncDuckDBConnection, plan: ExportPlan, writer: RowWriter, isCancelled: () => boolean, onProgress?: (rows: number) => void): Promise<{ bytes: Uint8Array; rows: number; empty: number }> {
+async function runWriter(conn: AsyncDuckDBConnection, plan: ExportPlan, writer: RowWriter, isCancelled: () => boolean, onProgress?: (rows: number) => void): Promise<{ bytes: Uint8Array; rows: number; empty: number; flattened: number }> {
   const keys = plan.writerColumns.map((c) => c.name)
   let rows = 0
   let empty = 0
+  let flattened = 0
   await streamRows(conn, plan.sql, isCancelled, async (batch) => {
     for (const row of batch) {
       const values = keys.map((k) => {
@@ -148,13 +166,14 @@ async function runWriter(conn: AsyncDuckDBConnection, plan: ExportPlan, writer: 
       const text = row.__se_geojson
       const geometry = plan.includeGeometry && text !== null && text !== undefined ? (JSON.parse(String(text)) as Geometry) : null
       if (plan.includeGeometry && !geometry) empty++
+      if (geometry && hasHeights(geometry)) flattened++
       writer.add({ values, geometry })
       rows++
     }
     onProgress?.(rows)
     await yieldToUi()
   })
-  return { bytes: await writer.finish(), rows, empty }
+  return { bytes: await writer.finish(), rows, empty, flattened }
 }
 
 export async function runExport(
@@ -175,8 +194,10 @@ export async function runExport(
 
   if (format.writer === 'js') {
     const writer = await writerFor(db, conn, plan, assets, isCancelled)
-    const { bytes, rows, empty } = await runWriter(conn, plan, writer, isCancelled, hooks.onProgress)
-    return { bytes, rows, notices: exactNotices(plan, empty) }
+    const { bytes, rows, empty, flattened } = await runWriter(conn, plan, writer, isCancelled, hooks.onProgress)
+    const notices = exactNotices(plan, empty)
+    if (flattened > 0) notices.push(`${flattened} ${flattened === 1 ? 'shape has' : 'shapes have'} heights (Z), which this ${format.label} file leaves out. GeoParquet and GeoJSON keep them.`)
+    return { bytes, rows, notices }
   }
 
   hooks.onProgress?.(null)
@@ -194,7 +215,10 @@ export async function runExport(
     })
     const empty = await emptyGeometries(conn, plan, isCancelled)
     const bytes = await db.copyFileToBuffer(target)
-    return { bytes, rows, notices: exactNotices(plan, empty) }
+    const notices = exactNotices(plan, empty)
+    const centers = await manyPointRows(conn, plan, isCancelled)
+    if (centers > 0) notices.push(`${centers} ${centers === 1 ? 'row holds' : 'rows hold'} several points: X and Y are their center.`)
+    return { bytes, rows, notices }
   } finally {
     // A cancelled COPY leaves a partial file in memory (research §7).
     await db.dropFile(target).catch(() => {})

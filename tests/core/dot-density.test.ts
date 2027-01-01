@@ -45,7 +45,7 @@ describe('the query', () => {
     expect(q.sql).toContain("'pop' AS category, 0 AS gi")
     expect(q.sql).toContain("'farms' AS category, 1 AS gi")
     expect(q.sql).toContain('UNION ALL')
-    expect(q.sql).toContain('TRY_CAST("farms" AS DOUBLE) AS v1')
+    expect(q.sql).toContain('CASE WHEN isfinite(TRY_CAST("farms" AS DOUBLE)) THEN TRY_CAST("farms" AS DOUBLE) END AS v1')
   })
   it("reads the layer's rows as it shows them, and a projected layer in longitude and latitude", () => {
     const q = dotQuerySql(base, { ...FACTS, srid: 32612, where: '"pop" > 10' })!
@@ -91,7 +91,7 @@ describe('the amounts', () => {
     expect(MAX_DOTS).toBe(1_000_000)
   })
   it('sums the number columns over the rows shown', () => {
-    expect(dotTotalsSql(['pop', 'farms'], { where: null })).toBe('SELECT coalesce(sum(greatest(TRY_CAST("pop" AS DOUBLE), 0)), 0)::DOUBLE AS t0, coalesce(sum(greatest(TRY_CAST("farms" AS DOUBLE), 0)), 0)::DOUBLE AS t1 FROM layer')
+    expect(dotTotalsSql(['pop', 'farms'], { where: null })).toBe('SELECT coalesce(sum(greatest(CASE WHEN isfinite(TRY_CAST("pop" AS DOUBLE)) THEN TRY_CAST("pop" AS DOUBLE) END, 0)), 0)::DOUBLE AS t0, coalesce(sum(greatest(CASE WHEN isfinite(TRY_CAST("farms" AS DOUBLE)) THEN TRY_CAST("farms" AS DOUBLE) END, 0)), 0)::DOUBLE AS t1 FROM layer')
     expect(dotTotalsSql(['pop'], { where: '"a" = 1' })).toContain('WHERE ("a" = 1)')
     expect(dotTotalsSql([], { where: null })).toBeNull()
   })

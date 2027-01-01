@@ -17,7 +17,7 @@ export const REFUSAL = {
   createNotTemp: 'Only temporary tables and views can be created; they live in this viewer only. Use CREATE TEMP TABLE …',
   protectedName: "`layer` is the opened file and can't be replaced or dropped.",
   modify: "Spatial Explorer doesn't modify data. Create a temp table from a query instead.",
-  export: "Exporting results isn't available yet.",
+  export: 'Queries here only read. To save a result as a file, use Export in the bottom panel.',
   extensions: "Extensions and other databases can't be used here.",
   explain: 'EXPLAIN works on queries here, like EXPLAIN SELECT …',
   unsupported: "This statement isn't supported in Spatial Explorer.",

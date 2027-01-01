@@ -151,7 +151,9 @@ export function chooseStatsLevel(widths: readonly number[], cellsAtFull: number,
   return { level: widths.length - 1, approximate: widths.length > 1, fits: false }
 }
 
-const csvQuote = (s: string): string => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
+/** A text cell. One that a spreadsheet would run as a formula (a file named `=…`) starts with an apostrophe. */
+const csvQuote = (text: string): string => csvText(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text)
+const csvText = (s: string): string => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
 const csvNum = (v: number | null): string => (v === null ? '' : String(v))
 
 /**

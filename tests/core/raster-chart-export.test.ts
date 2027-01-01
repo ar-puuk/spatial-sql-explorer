@@ -82,6 +82,10 @@ describe('the statistics CSV', () => {
     expect(csv[1]).toBe('"dem, 1.tif",Red,100,5,10,20,14,1400,2.5,1234567.89,19.94,yes')
     expect(csv[2].startsWith('"dem, 1.tif",Green,')).toBe(true)
   })
+  it('a name a spreadsheet would run as a formula is text', () => {
+    expect(areaCsv({ ...area, bands: [stat('@b')] }, '=1+1.tif').split('\n')[1]).toMatch(/^'=1\+1\.tif,'@b,/)
+  })
+
   it('empty figures are empty cells', () => {
     const csv = areaCsv({ ...area, cellMeters: null, bands: [stat('x', { count: 0, min: null, max: null, mean: null, sum: null, std: null, histogram: [] })] }).trim().split('\n')
     expect(csv[1]).toBe(',x,0,5,,,,,,1234567.89,,no')

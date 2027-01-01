@@ -86,7 +86,7 @@ describe('refused, with the contract reason', () => {
   }
 
   for (const sql of ["COPY layer TO 'x.csv'", "EXPORT DATABASE 'dir'"]) {
-    it(sql, () => expect(reason(sql)).toBe("Exporting results isn't available yet."))
+    it(sql, () => expect(reason(sql)).toBe('Queries here only read. To save a result as a file, use Export in the bottom panel.'))
   }
 
   for (const sql of ['INSTALL httpfs', 'LOAD httpfs', "ATTACH ':memory:' AS o", 'DETACH o', 'USE o']) {

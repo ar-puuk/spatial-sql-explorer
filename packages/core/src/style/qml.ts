@@ -864,14 +864,47 @@ ${symbolXml(kind, style, '0', sizeDd)}
   const labeling = style.labels?.enabled ? labelingXml(style.labels, geom, notes) : ''
   // Spec 008: QGIS loads only the categories listed: layer opacity is in
   // Rendering, and polygon extrusion in Symbology3D (checked with QGIS 4.2.3).
-  const text = `<!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>
+  const write = (custom: string): string => `<!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>
 <qgis version="3.34.0" styleCategories="Symbology|Symbology3D|${labeling ? 'Labeling|' : ''}Rendering|CustomProperties"${labeling ? ' labelsEnabled="1"' : ''}${scaleVisibilityAttributes(style.zoom)}>
 ${renderer}
-${renderer3d}${labeling}${customProperties(props)}  <layerOpacity>${round(style.layerOpacity ?? 1)}</layerOpacity>
+${renderer3d}${labeling}${custom}  <layerOpacity>${round(style.layerOpacity ?? 1)}</layerOpacity>
   <layerGeometryType>${GEOMETRY_CODE[geom]}</layerGeometryType>
 </qgis>
 `
-  return { text, notes }
+  // What the QGIS part says, so an edit of it made in QGIS is noticed when the file is read again.
+  const drawn = qgisFingerprint(write(''))
+  return { text: write(customProperties(drawn ? { ...props, [QGIS_PART]: drawn } : props)), notes }
+}
+
+/** The custom property with the fingerprint of the file's QGIS part, as Spatial Explorer wrote it. */
+const QGIS_PART = 'spatialExplorer/qgis'
+
+/**
+ * What the QGIS part of a file says, as a short text: the style read from it alone. QGIS writes the whole file anew when
+ * it saves (other attributes, other number formats), so the meaning is compared, not the text. Null when it can't be read.
+ */
+function qgisFingerprint(text: string): string | null {
+  if (typeof DOMParser === 'undefined') return null
+  try {
+    const { style } = readQml(withoutCustomProperties(text))
+    // QGIS writes a line label's anchor its own way: it says nothing about an edit.
+    const said = JSON.stringify(style, (key, v: unknown) => (key === 'anchor' ? undefined : typeof v === 'number' ? Number(v.toPrecision(3)) : v))
+    let hash = 0x811c9dc5
+    for (let i = 0; i < said.length; i++) hash = Math.imul(hash ^ said.charCodeAt(i), 0x01000193) >>> 0
+    return hash.toString(16)
+  } catch {
+    return null
+  }
+}
+const withoutCustomProperties = (text: string): string => text.replace(/<customproperties>[\s\S]*?<\/customproperties>/, '')
+
+/** Reads a QML file: a style saved here comes back whole, unless the file was edited in QGIS since; then QGIS's part is read. */
+export function qmlToStyle(text: string): StyleImportResult {
+  const saved = new RegExp(`name="${QGIS_PART}"[^>]*value="([0-9a-f]+)"|value="([0-9a-f]+)"[^>]*name="${QGIS_PART}"`).exec(text)
+  const now = saved ? qgisFingerprint(text) : null
+  if (!saved || now === null || now === (saved[1] ?? saved[2])) return readQml(text)
+  const edited = readQml(withoutCustomProperties(text))
+  return { ...edited, notes: ['The style was changed in QGIS after it was saved here: it is shown as QGIS has it.', ...edited.notes] }
 }
 
 // --- clusters ---------------------------------------------------------------
@@ -962,7 +995,7 @@ function clustersFromQgis(doc: Document, outer: Element): StyleImportResult {
   const unit = outer.getAttribute('toleranceUnit') ?? 'MM'
   const innerType = inner.getAttribute('type') ?? 'singleSymbol'
   outer.parentNode?.replaceChild(inner, outer)
-  const result = qmlToStyle(new XMLSerializer().serializeToString(doc))
+  const result = readQml(new XMLSerializer().serializeToString(doc))
   if (result.style.draw?.points === 'clusters') return result
   const notes = [...result.notes]
   if (innerType !== 'singleSymbol') {
@@ -1321,7 +1354,7 @@ function channelsFromQgis(symbol: Element, layerEl: Element, cls: string, notes:
   return out
 }
 
-export function qmlToStyle(text: string): StyleImportResult {
+function readQml(text: string): StyleImportResult {
   // QGIS writes CDATA sections (e.g. <editforminitcode>); not every XML parser
   // in reach supports them (happy-dom doesn't). As escaped text they mean the same.
   const plain = text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_m, body: string) => escapeXml(body))

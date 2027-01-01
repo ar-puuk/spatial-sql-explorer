@@ -38,7 +38,7 @@ test('statements outside the policy are refused before anything runs (FR-013)', 
   await runQuery(page, "SELECT * FROM layer WHERE name LIKE 'U%'")
 
   await runQuery(page, "COPY layer TO 'x.csv'")
-  await expect(status(page)).toContainText("Exporting results isn't available yet.")
+  await expect(status(page)).toContainText('Queries here only read. To save a result as a file, use Export in the bottom panel.')
   expect(await rowCount(page)).toBe(8)
 
   await runQuery(page, 'INSERT INTO layer SELECT * FROM layer')

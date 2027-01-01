@@ -17,6 +17,9 @@ export const MAX_PIE_SLICES = 8
 /** A line chart plots at most this many points: a longer series is sampled evenly. */
 export const MAX_LINE_POINTS = 2000
 
+/** The groups read one by one; the smaller ones come as one row. */
+export const MAX_GROUPS = 5000
+
 export type BlockAggregation = 'count' | 'sum' | 'mean'
 /** Which rows a block covers: all, those completely inside the page's extent, or those touching it. */
 export type PageFilterMode = 'all' | 'contained' | 'intersecting'
@@ -32,7 +35,8 @@ export interface BlockScope {
 
 export type BlockSpec =
   | ({ kind: 'table'; columns: string[]; sortField: string; sortDesc: boolean; limit: number } & BlockScope)
-  | ({ kind: 'groups'; category: string; valueField: string | null } & BlockScope)
+  /** `aggregation` says what the largest groups are the largest by (`count` needs no value field). */
+  | ({ kind: 'groups'; category: string; valueField: string | null; aggregation: BlockAggregation } & BlockScope)
   | ({ kind: 'line'; valueField: string } & BlockScope)
 
 export interface TableBlockResult {
@@ -47,6 +51,8 @@ export interface GroupRow {
   sum: number
   /** Rows of the group with a number in the value field. */
   numeric: number
+  /** Set on the last row when there were too many groups to read: how many it stands for (their positive values together). */
+  rest?: number
 }
 export interface LineBlockResult {
   points: Array<{ index: number; value: number }>
@@ -86,9 +92,12 @@ export function blockSql(spec: BlockSpec, relation: string, geom: string | null,
     return { main: `SELECT ${cols} FROM ${relation}${w}${order} LIMIT ${limit}`, count }
   }
   if (spec.kind === 'groups') {
-    const v = spec.valueField ? `TRY_CAST(${q(spec.valueField)} AS DOUBLE)` : 'NULL'
+    const cast = spec.valueField ? `TRY_CAST(${q(spec.valueField)} AS DOUBLE)` : 'NULL'
+    const v = spec.valueField ? `CASE WHEN isfinite(${cast}) THEN ${cast} END` : cast
+    const by = spec.aggregation === 'count' ? 'n' : spec.aggregation === 'sum' ? 's' : 's / nn'
+    const usable = spec.aggregation === 'count' ? '' : ' WHERE nn > 0'
     return {
-      main: `SELECT CAST(${q(spec.category)} AS VARCHAR) AS label, count(*) AS n, coalesce(sum(${v}), 0) AS s, count(${v}) AS nn FROM ${relation}${w} GROUP BY 1 ORDER BY n DESC LIMIT 5000`,
+      main: `WITH groups AS (SELECT CAST(${q(spec.category)} AS VARCHAR) AS label, count(*) AS n, coalesce(sum(${v}), 0) AS s, count(${v}) AS nn FROM ${relation}${w} GROUP BY 1), ranked AS (SELECT *, row_number() OVER (ORDER BY ${by} DESC, label) AS place FROM groups${usable}) SELECT label, n, s, nn, NULL AS rest, place FROM ranked WHERE place <= ${MAX_GROUPS} UNION ALL SELECT NULL, sum(n), coalesce(sum(s) FILTER (s > 0), 0), sum(nn), count(*), ${MAX_GROUPS + 1} FROM ranked WHERE place > ${MAX_GROUPS} HAVING count(*) > 0 ORDER BY place`,
       count,
     }
   }
@@ -109,7 +118,7 @@ export function tableResult(spec: Extract<BlockSpec, { kind: 'table' }>, rows: A
 }
 
 export function groupRows(rows: Array<Record<string, unknown>>): GroupRow[] {
-  return rows.map((r) => ({ label: r.label === null || r.label === undefined || r.label === '' ? '(blank)' : String(r.label), count: num(r.n), sum: num(r.s), numeric: num(r.nn) }))
+  return rows.map((r) => ({ label: r.label === null || r.label === undefined || r.label === '' ? '(blank)' : String(r.label), count: num(r.n), sum: num(r.s), numeric: num(r.nn), ...(r.rest === null || r.rest === undefined ? {} : { rest: num(r.rest) }) }))
 }
 
 export function lineResult(rows: Array<Record<string, unknown>>, total: number): LineBlockResult | null {
@@ -135,7 +144,7 @@ export interface BarData {
 /** The top categories by value. Sum and mean drop a category with no number to reduce (not a misleading zero bar). */
 export function barData(groups: GroupRow[], aggregation: BlockAggregation, maxBars: number = MAX_BAR_CATEGORIES): BarData | null {
   const all = groups
-    .filter((g) => aggregation === 'count' || g.numeric > 0)
+    .filter((g) => g.rest === undefined && (aggregation === 'count' || g.numeric > 0))
     .map((g) => ({ label: g.label, value: aggregation === 'count' ? g.count : aggregation === 'sum' ? g.sum : g.sum / g.numeric }))
   if (all.length === 0) return null
   all.sort((a, b) => b.value - a.value)
@@ -146,7 +155,7 @@ export function barData(groups: GroupRow[], aggregation: BlockAggregation, maxBa
     if (b.value > maxValue) maxValue = b.value
     if (b.value < minValue) minValue = b.value
   }
-  return { bars, maxValue, minValue, truncated: Math.max(0, all.length - bars.length) }
+  return { bars, maxValue, minValue, truncated: Math.max(0, all.length - bars.length) + groups.reduce((n, g) => n + (g.rest ?? 0), 0) }
 }
 
 export interface PieData {
@@ -156,15 +165,17 @@ export interface PieData {
 
 /** Parts of a whole: positive values only, the biggest slices, the rest folded into "(other)". */
 export function pieData(groups: GroupRow[], aggregation: BlockAggregation, maxSlices: number = MAX_PIE_SLICES): PieData | null {
-  const all = groups.map((g) => ({ label: g.label, value: aggregation === 'count' ? g.count : g.sum })).filter((s) => s.value > 0)
+  const valueOf = (g: GroupRow): number => (aggregation === 'count' ? g.count : g.sum)
+  const all = groups.filter((g) => g.rest === undefined).map((g) => ({ label: g.label, value: valueOf(g) })).filter((s) => s.value > 0)
+  const unread = groups.filter((g) => g.rest !== undefined).reduce((sum, g) => sum + valueOf(g), 0)
   if (all.length === 0) return null
   all.sort((a, b) => b.value - a.value)
   // At least two: a named slice and the overflow, never everything under "(other)".
   const limit = Math.max(2, maxSlices)
   let slices = all
-  if (all.length > limit) {
+  if (all.length > limit || unread > 0) {
     const head = all.slice(0, limit - 1)
-    const other = all.slice(limit - 1).reduce((sum, s) => sum + s.value, 0)
+    const other = all.slice(limit - 1).reduce((sum, s) => sum + s.value, unread)
     slices = [...head, { label: head.some((s) => s.label === '(other)') ? '(other categories)' : '(other)', value: other }]
   }
   const total = slices.reduce((sum, s) => sum + s.value, 0)

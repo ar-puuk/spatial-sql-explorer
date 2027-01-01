@@ -112,6 +112,12 @@ export function suggestPerDot(total: number): number {
   return ladder.find((v) => total / v <= SUGGESTED_DOTS) ?? ladder.at(-1) ?? 1
 }
 
+/** A column as an amount to draw; text, NaN and infinity are no amount. */
+const amountSql = (column: string): string => {
+  const v = `TRY_CAST(${quoteIdent(column)} AS DOUBLE)`
+  return `CASE WHEN isfinite(${v}) THEN ${v} END`
+}
+
 /**
  * The query for `spec` over the layer (`layer`), or null when the spec is not valid. Output columns: `feature` (the polygon's
  * place in the layer), `category` (the column the dot stands for), `one_dot` (the amount) and `geom`. Polygons with no usable
@@ -121,7 +127,7 @@ export function suggestPerDot(total: number): number {
 export function dotQuerySql(spec: DotSpec, facts: DotLayerFacts): DotQuery | null {
   if (dotSpecProblem(spec, facts) !== null) return null
   const per = numberText(spec.perDot)
-  const values = spec.columns.map((c, i) => `TRY_CAST(${quoteIdent(c)} AS DOUBLE) AS v${i}`).join(', ')
+  const values = spec.columns.map((c, i) => `${amountSql(c)} AS v${i}`).join(', ')
   const wants = spec.columns
     .map((c, i) => `  SELECT feature, g, x0, w, y0, h, fill, ${quoteLiteral(c)} AS category, ${i} AS gi, v${i} / ${per} AS want FROM shapes WHERE v${i} > 0`)
     .join('\n  UNION ALL\n')
@@ -171,6 +177,6 @@ export function dotQuerySql(spec: DotSpec, facts: DotLayerFacts): DotQuery | nul
  */
 export function dotTotalsSql(columns: readonly string[], facts: Pick<DotLayerFacts, 'where' | 'source'>): string | null {
   if (columns.length === 0) return null
-  const sums = columns.map((c, i) => `coalesce(sum(greatest(TRY_CAST(${quoteIdent(c)} AS DOUBLE), 0)), 0)::DOUBLE AS t${i}`).join(', ')
+  const sums = columns.map((c, i) => `coalesce(sum(greatest(${amountSql(c)}, 0)), 0)::DOUBLE AS t${i}`).join(', ')
   return `SELECT ${sums} FROM ${facts.source ?? 'layer'}${facts.where ? ` WHERE (${facts.where})` : ''}`
 }
