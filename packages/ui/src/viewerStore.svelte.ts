@@ -501,6 +501,8 @@ export interface ViewerStore {
   setProbeMarker(place: readonly number[] | null): void
   /** Saves the profile as a CSV file (a download on the web). */
   saveRasterExport(name: string, content: string | Uint8Array): Promise<void>
+  /** Says over the map that something the person asked for failed. */
+  noteFailure(text: string): void
   /** The name of the file that is open (for the names of what is saved from it). */
   readonly openFileName: string | null
   /** Opens a purpose's tools (draw, measure, select by shape); the same purpose again closes them. */
@@ -1353,7 +1355,8 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     () => rasterState.handle,
     () => {
       const st = rasterState.style
-      return st ? (st.mode === 'rgb' ? st.bands.slice(0, 3) : [st.bands[0] ?? 1]) : [1]
+      // A band can be drawn in two channels: it is read, and listed, once.
+      return st ? (st.mode === 'rgb' ? st.bands.slice(0, 3).filter((b, i, all) => all.indexOf(b) === i) : [st.bands[0] ?? 1]) : [1]
     },
     (ids) => {
       shapesRequest = { seq: (shapesRequest?.seq ?? 0) + 1, remove: ids }
@@ -1893,6 +1896,9 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
   let fallbackDismissed = $state(false)
   // FR-014: a draw, table page or style that ran out of memory says so (the session has recovered).
   let memoryNotice = $state<string | null>(null)
+  /** Something the person asked for failed (a drawing, a save, a part of the app that did not load). */
+  let actionNotice = $state<string | null>(null)
+  const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err)).split('\n')[0]
   function noteOutOfMemory(err: unknown): boolean {
     if (!(err instanceof OutOfMemoryError)) return false
     memoryNotice = err.message
@@ -1991,7 +1997,10 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       drawMode = 'geojson'
       hostAdapter.setStatus({ drawMode: 'geojson', drawLoadAllAvailable: false })
     } catch (err) {
-      if (!(err instanceof QueryCancelledError) && !noteOutOfMemory(err)) console.warn('Spatial Explorer: drawing the result failed', err)
+      if (!(err instanceof QueryCancelledError) && !noteOutOfMemory(err)) {
+        console.warn('Spatial Explorer: drawing the result failed', err)
+        if (generation === drawGeneration) actionNotice = `The map could not draw this result: ${messageOf(err)}`
+      }
     } finally {
       clearTimeout(slow)
       if (generation === drawGeneration) {
@@ -2040,6 +2049,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
 
   const viewNotice = $derived.by((): { text: string; kind: 'info' | 'warning'; dismissible: boolean } | null => {
     if (memoryNotice) return { text: memoryNotice, kind: 'warning', dismissible: true }
+    if (actionNotice) return { text: actionNotice, kind: 'warning', dismissible: true }
     const facts = session.layer?.facts
     if (facts?.fallback && !fallbackDismissed) return { text: `Reading the whole file: ${facts.fallback}`, kind: 'warning', dismissible: true }
     if (facts?.notice && !fallbackDismissed) return { text: facts.notice, kind: 'info', dismissible: true }
@@ -2279,6 +2289,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     loadedAll = false
     fallbackDismissed = false
     memoryNotice = null
+    actionNotice = null
     openPhase = null
     openStartedAt = null
     openNote = null
@@ -2453,7 +2464,10 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       const data = await retryWhenBusy(qs, () => qs.companionFeatures())
       if (qs === querySession) companionData = data
     } catch (err) {
-      if (!(err instanceof QueryCancelledError) && !noteOutOfMemory(err)) console.warn("Spatial Explorer: drawing the feed's other layer failed", err)
+      if (!(err instanceof QueryCancelledError) && !noteOutOfMemory(err)) {
+        console.warn("Spatial Explorer: drawing the feed's other layer failed", err)
+        if (qs === querySession) actionNotice = `The feed's other layer could not be drawn: ${messageOf(err)}`
+      }
     }
   }
 
@@ -3171,7 +3185,14 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       rasterProbe.setMarker(place)
     },
     async saveRasterExport(name, content) {
-      await hostAdapter.saveFile(name, content, { kind: 'data' })
+      try {
+        await hostAdapter.saveFile(name, content, { kind: 'data' })
+      } catch (err) {
+        actionNotice = `Could not save ${name}: ${messageOf(err)}`
+      }
+    },
+    noteFailure(text) {
+      actionNotice = text
     },
     get openFileName() {
       return currentFileName
@@ -3648,6 +3669,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     },
     dismissViewNotice() {
       if (memoryNotice) memoryNotice = null
+      else if (actionNotice) actionNotice = null
       else fallbackDismissed = true
     },
     setCursor(coords) {

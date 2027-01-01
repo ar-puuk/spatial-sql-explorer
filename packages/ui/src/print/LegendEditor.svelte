@@ -27,8 +27,8 @@
           <li class:hidden={r.hidden}>
             <span class="swatch" style:background={r.color} aria-hidden="true"></span>
             <input type="text" aria-label={`Label of ${r.original}`} value={r.label} oninput={(e) => c.renameLegendRow(r.key, r.original, e.currentTarget.value)} />
-            <button type="button" class="icon" aria-label={`Move ${r.original} up`} title="Move up" disabled={r.first} onclick={() => c.moveLegendRow(r.group, r.original, -1)}><Icon name="chevron-up" size={14} /></button>
-            <button type="button" class="icon" aria-label={`Move ${r.original} down`} title="Move down" disabled={r.last} onclick={() => c.moveLegendRow(r.group, r.original, 1)}><Icon name="chevron-down" size={14} /></button>
+            <button type="button" class="icon" aria-label={`Move ${r.original} up`} title="Move up" disabled={r.first} onclick={() => c.moveLegendRow(r.group, r.id, -1)}><Icon name="chevron-up" size={14} /></button>
+            <button type="button" class="icon" aria-label={`Move ${r.original} down`} title="Move down" disabled={r.last} onclick={() => c.moveLegendRow(r.group, r.id, 1)}><Icon name="chevron-down" size={14} /></button>
             <button type="button" class="icon" aria-label={`${r.hidden ? 'Show' : 'Hide'} ${r.original}`} aria-pressed={r.hidden} title={r.hidden ? 'Show on the page' : 'Hide from the page'} onclick={() => c.toggleLegendRow(r.key, r.original, !r.hidden)}><Icon name={r.hidden ? 'eye-off' : 'eye'} size={14} /></button>
           </li>
         {/each}

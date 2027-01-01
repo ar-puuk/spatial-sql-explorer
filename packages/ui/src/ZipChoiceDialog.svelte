@@ -3,6 +3,7 @@
   // list (arrow keys move, Enter opens, Esc cancels), the first one chosen; focus
   // returns to where the open started.
   import { onDestroy, onMount, tick } from 'svelte'
+  import { keepTabInside } from './focusTrap.js'
 
   interface Props {
     datasets: Array<{ name: string; size: number }>
@@ -34,7 +35,7 @@
     } else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
       e.preventDefault()
       answer(datasets[chosen].name)
-    }
+    } else keepTabInside(e, e.currentTarget as HTMLElement)
   }
 
   onMount(() => {

@@ -6,6 +6,7 @@
   // the open; focus returns to where the open started.
   import { onDestroy, onMount, tick } from 'svelte'
   import CrsPicker from './CrsPicker.svelte'
+  import { keepTabInside } from './focusTrap.js'
 
   interface Props {
     layerName: string
@@ -31,7 +32,7 @@
     if (e.key === 'Escape' && !e.defaultPrevented) {
       e.preventDefault()
       answer(undefined)
-    }
+    } else keepTabInside(e, e.currentTarget as HTMLElement)
   }
 
   onMount(() => {

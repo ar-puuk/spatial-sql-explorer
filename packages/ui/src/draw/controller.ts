@@ -47,7 +47,10 @@ export interface DrawController {
 }
 
 const MODE_OF_TOOL: Record<Exclude<DrawTool, 'edit'>, string> = { point: 'point', line: 'linestring', polygon: 'polygon', rectangle: 'rectangle', circle: 'circle', freehand: 'freehand' }
-const KIND_OF_MODE: Record<string, ShapeKind> = { point: 'point', linestring: 'line', polygon: 'polygon', rectangle: 'rectangle', circle: 'circle', freehand: 'freehand' }
+/** Freehand as a line (a profile is read along a line, not around an area). */
+const FREEHAND_LINE = 'freehand-linestring'
+const KIND_OF_MODE: Record<string, ShapeKind> = { point: 'point', linestring: 'line', polygon: 'polygon', rectangle: 'rectangle', circle: 'circle', freehand: 'freehand', [FREEHAND_LINE]: 'freehand' }
+const modeOf = (kind: ShapeKind, geometry: DrawnShape['geometry']): string => (kind === 'freehand' && geometry.type === 'LineString' ? FREEHAND_LINE : MODE_OF_TOOL[kind])
 
 type Geometry = DrawnShape['geometry']
 const isShapeGeometry = (g: { type: string }): g is Geometry => g.type === 'Point' || g.type === 'LineString' || g.type === 'Polygon'
@@ -63,6 +66,8 @@ export async function createDrawController(map: MapLibreMap, colors: DrawColors,
 
   const draw = new td.TerraDraw({
     adapter: new TerraDrawMapLibreGLAdapter({ map }),
+    // Opt-in: the corners of the shape being drawn, and the finished shapes (drawn, edited, deleted).
+    undoRedo: { modeLevel: new td.TerraDrawModeUndoRedo(), sessionLevel: new td.TerraDrawSessionUndoRedo() },
     modes: [
       new td.TerraDrawPointMode({ styles: { pointColor: stroke, pointOutlineColor: WHITE, pointWidth: 7, pointOutlineWidth: 2 } }),
       // The line itself is drawn by the great-circle layer below (a straight segment on a flat map is not the shortest
@@ -72,8 +77,9 @@ export async function createDrawController(map: MapLibreMap, colors: DrawColors,
       new td.TerraDrawRectangleMode({ styles: common }),
       new td.TerraDrawCircleMode({ styles: common }),
       new td.TerraDrawFreehandMode({ styles: { ...common, closingPointColor: WHITE, closingPointOutlineColor: stroke } }),
+      new td.TerraDrawFreehandLineStringMode({ styles: { lineStringColor: stroke, lineStringWidth: 0, closingPointColor: WHITE, closingPointOutlineColor: stroke } }),
       new td.TerraDrawSelectMode({
-        flags: { point: wholeFlags, linestring: selectedFlags, polygon: selectedFlags, rectangle: wholeFlags, circle: wholeFlags, freehand: selectedFlags },
+        flags: { point: wholeFlags, linestring: selectedFlags, polygon: selectedFlags, rectangle: wholeFlags, circle: wholeFlags, freehand: selectedFlags, [FREEHAND_LINE]: wholeFlags },
         styles: {
           selectedPointColor: active,
           selectedPointOutlineColor: WHITE,
@@ -94,6 +100,8 @@ export async function createDrawController(map: MapLibreMap, colors: DrawColors,
   let purpose: ShapePurpose = 'draw'
   // Finished shapes by Terra Draw's feature id.
   const finished = new Map<string, DrawnShape>()
+  /** What each shape was drawn for, kept when it is deleted: Undo may bring it back. */
+  const purposes = new Map<string, ShapePurpose>()
   const emit = (): void => handlers.onShapes([...finished.values()])
 
   function shapeOf(id: string): DrawnShape | null {
@@ -102,7 +110,7 @@ export async function createDrawController(map: MapLibreMap, colors: DrawColors,
     const kind = KIND_OF_MODE[mode]
     if (!f || !kind || !isShapeGeometry(f.geometry)) return null
     // A copy: the store's geometry is Terra Draw's, which keeps mutating its own.
-    return { id, kind, purpose: finished.get(id)?.purpose ?? purpose, geometry: JSON.parse(JSON.stringify(f.geometry)) as Geometry }
+    return { id, kind, purpose: purposes.get(id) ?? purpose, geometry: JSON.parse(JSON.stringify(f.geometry)) as Geometry }
   }
 
   draw.on('finish', (id, context) => {
@@ -111,6 +119,7 @@ export async function createDrawController(map: MapLibreMap, colors: DrawColors,
     if (!shape) return
     const isNew = !finished.has(key)
     finished.set(key, shape)
+    purposes.set(key, shape.purpose)
     handlers.onProgress(null)
     emit()
     if (isNew && context.action === 'draw') handlers.onFinish(shape)
@@ -156,7 +165,7 @@ export async function createDrawController(map: MapLibreMap, colors: DrawColors,
     geodesicFrame = 0
     const features: GeoJSON.Feature[] = []
     for (const f of draw.getSnapshot()) {
-      if (f.properties.mode !== 'linestring' || f.geometry.type !== 'LineString') continue
+      if ((f.properties.mode !== 'linestring' && f.properties.mode !== FREEHAND_LINE) || f.geometry.type !== 'LineString') continue
       features.push({ type: 'Feature', properties: { selected: f.properties.selected === true }, geometry: { type: 'LineString', coordinates: greatCirclePath(f.geometry.coordinates) } })
     }
     ;(map.getSource(GEODESIC) as { setData?: (d: GeoJSON.FeatureCollection) => void } | undefined)?.setData?.({ type: 'FeatureCollection', features })
@@ -165,6 +174,20 @@ export async function createDrawController(map: MapLibreMap, colors: DrawColors,
     if (!geodesicFrame) geodesicFrame = requestAnimationFrame(refreshGeodesic)
   }
   draw.on('change', scheduleGeodesic)
+
+  /** Undo and Redo put finished shapes back or take them away by adding and removing features: the list is read again. */
+  function replay(step: () => void): void {
+    step()
+    // A corner of the shape being drawn: no finished shape changed.
+    if (draw.getModeState() === 'drawing') return
+    finished.clear()
+    for (const f of draw.getSnapshot()) {
+      const shape = f.id === undefined ? null : shapeOf(String(f.id))
+      if (shape) finished.set(shape.id, shape)
+    }
+    handlers.onProgress(null)
+    emit()
+  }
 
   draw.on('select', (id) => handlers.onSelect(String(id)))
   draw.on('deselect', () => handlers.onSelect(null))
@@ -189,12 +212,15 @@ export async function createDrawController(map: MapLibreMap, colors: DrawColors,
     setTool(tool, p) {
       purpose = p
       handlers.onProgress(null)
-      draw.setMode(tool === null ? 'static' : tool === 'edit' ? 'select' : MODE_OF_TOOL[tool])
+      draw.setMode(tool === null ? 'static' : tool === 'edit' ? 'select' : tool === 'freehand' && p === 'profile' ? FREEHAND_LINE : MODE_OF_TOOL[tool])
     },
     shapes: () => [...finished.values()],
     load(shapes) {
-      draw.addFeatures(shapes.map((s) => ({ id: s.id, type: 'Feature' as const, geometry: s.geometry, properties: { mode: MODE_OF_TOOL[s.kind === 'line' ? 'line' : s.kind] } })))
-      for (const s of shapes) finished.set(s.id, s)
+      draw.addFeatures(shapes.map((s) => ({ id: s.id, type: 'Feature' as const, geometry: s.geometry, properties: { mode: modeOf(s.kind, s.geometry) } })))
+      for (const s of shapes) {
+        finished.set(s.id, s)
+        purposes.set(s.id, s.purpose)
+      }
     },
     remove(ids) {
       const present = ids.filter((id) => draw.hasFeature(id))
@@ -211,10 +237,10 @@ export async function createDrawController(map: MapLibreMap, colors: DrawColors,
       if (selected && selected.id !== undefined) draw.removeFeatures([selected.id])
     },
     undo() {
-      if (draw.canUndo()) draw.undo()
+      if (draw.canUndo()) replay(() => draw.undo())
     },
     redo() {
-      if (draw.canRedo()) draw.redo()
+      if (draw.canRedo()) replay(() => draw.redo())
     },
     destroy() {
       if (geodesicFrame) cancelAnimationFrame(geodesicFrame)

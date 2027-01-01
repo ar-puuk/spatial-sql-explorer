@@ -3,7 +3,7 @@
 // in VS Code), reads statistics from a level of the file itself, and returns the handle the store and the map use.
 // Adapted from GeoLibre (MIT): packages/map/src/cog-imagery.ts (opening a COG once and keeping the source).
 import { RasterOpenError, convertedNote, dataTypeOf, describeRasterError, factsFromTiler, statsMaxSize, type EngineSource, type FileSource, type GeoHeader, type RasterDataType, type RasterRenderOptions, type TilerBandStats } from '@spatial-explorer/core'
-import { getRasterEngine } from './engine.js'
+import { getRasterEngine, type TilerClient } from './engine.js'
 import type { RasterHandle, RasterReader } from './handle.js'
 import type { RasterTileProvider } from './rasterTiles.js'
 import type { OpenedCog, StripedInfo } from './tilerProtocol.js'
@@ -85,6 +85,9 @@ async function readHeader(input: string | Blob, source: FileSource): Promise<Ras
   return { geoKeys, bbox, resolution, colorMap, tiled: image.isTiled, striped }
 }
 
+/** How often a raster whose worker failed is opened in a new one. */
+const MAX_REOPENS = 3
+
 /**
  * Opens a raster. The source must be readable in parts (`handle` or `url`); a whole-file `bytes` source is
  * refused, because a raster can be many gigabytes and the reader asks only for what it draws.
@@ -141,15 +144,36 @@ export async function openRaster(source: FileSource, engineSource: EngineSource 
   }
   const facts = factsFromTiler({ info, levels, mode: cog.mode, hasPalette: cog.hasPalette, header, stats, origin, originalDataType, warnings })
 
-  const reader: RasterReader = {
-    renderTilePng: (z, x, y, options) => engine.tile(cog.handle, z, x, y, options),
-    point: (lon, lat) => engine.point(cog.handle, lon, lat),
-    profile: (points, bands) => engine.profile(cog.handle, points, bands),
-    demTilePng: (z, x, y, band, base, step, fill, nodata) => engine.demTile(cog.handle, z, x, y, band, base, step, fill, nodata),
-    areaStats: (ring, bands) => engine.areaStats(cog.handle, ring, bands, facts.nodata),
-    statistics: (maxSize) => engine.statistics(cog.handle, maxSize),
-  }
   let closed = false
+  let live = { engine, cog: cog.handle }
+  let reopening: Promise<typeof live> | null = null
+  let reopens = 0
+  /** The worker failed (out of memory, say): the same file in a new one. A file that keeps failing is given up on. */
+  async function reopen(): Promise<typeof live> {
+    if (++reopens > MAX_REOPENS) throw new Error('The raster reader keeps stopping on this file. Open the file again to retry.')
+    const next = await getRasterEngine(engineSource)
+    const opened = header.tiled ? await next.open(input) : await next.convertAndOpen(input, header.striped, engineSource)
+    if (closed) next.close(opened.handle)
+    return (live = { engine: next, cog: opened.handle })
+  }
+  async function ask<T>(question: (engine: TilerClient, cog: number) => Promise<T>): Promise<T> {
+    const asked = live
+    try {
+      return await question(asked.engine, asked.cog)
+    } catch (error) {
+      if (!asked.engine.stopped || closed) throw error
+      if (live === asked) await (reopening ??= reopen().finally(() => (reopening = null)))
+      return question(live.engine, live.cog)
+    }
+  }
+  const reader: RasterReader = {
+    renderTilePng: (z, x, y, options) => ask((e, c) => e.tile(c, z, x, y, options)),
+    point: (lon, lat) => ask((e, c) => e.point(c, lon, lat)),
+    profile: (points, bands) => ask((e, c) => e.profile(c, points, bands)),
+    demTilePng: (z, x, y, band, base, step, fill, nodata) => ask((e, c) => e.demTile(c, z, x, y, band, base, step, fill, nodata)),
+    areaStats: (ring, bands) => ask((e, c) => e.areaStats(c, ring, bands, facts.nodata)),
+    statistics: (maxSize) => ask((e, c) => e.statistics(c, maxSize)),
+  }
   const handle: RasterHandle = {
     key: `raster-${++nextKey}`,
     facts,
@@ -157,7 +181,7 @@ export async function openRaster(source: FileSource, engineSource: EngineSource 
     dispose() {
       if (closed) return
       closed = true
-      engine.close(cog.handle)
+      live.engine.close(live.cog)
     },
   }
   return { handle, styleSidecar: source.styleSidecar }

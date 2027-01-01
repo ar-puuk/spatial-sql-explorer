@@ -13,6 +13,7 @@ export class TilerClient {
   #next = 1
   #handles = 0
   #converter: Promise<void> | null = null
+  #stopped: Error | null = null
   /** The colormaps sampled by the tiler (for previews and the color bar), set when the worker is up. */
   colormaps: ColormapTable = {}
 
@@ -29,7 +30,17 @@ export class TilerClient {
         else p.reject(m.code ? new RasterOpenError(m.code as ConstructorParameters<typeof RasterOpenError>[0], m.message) : new Error(m.message))
       }
     }
-    worker.onerror = (event) => this.#failAll(new Error(`The raster reader stopped: ${event.message || 'unknown error'}`))
+    worker.onerror = (event) => {
+      // A worker that failed answers nothing any more: the next raster, or the open one's next tile, gets a new one.
+      this.#stopped = new Error(`The raster reader stopped: ${event.message || 'unknown error'}`)
+      worker.terminate()
+      this.#failAll(this.#stopped)
+    }
+  }
+
+  /** The worker has failed: ask `getTilerClient` for another. */
+  get stopped(): boolean {
+    return this.#stopped !== null
   }
 
   #failAll(error: Error): void {
@@ -38,6 +49,7 @@ export class TilerClient {
   }
 
   call<T>(message: DistributiveOmit<ToWorker, 'id'>, onNote?: (text: string) => void): Promise<T> {
+    if (this.#stopped) return Promise.reject(this.#stopped)
     const id = this.#next++
     return new Promise<T>((resolve, reject) => {
       this.#pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onNote })
@@ -105,8 +117,10 @@ export class TilerClient {
 type DistributiveOmit<T, K extends keyof never> = T extends unknown ? Omit<T, K> : never
 
 let client: Promise<TilerClient> | null = null
-/** The page's raster worker: started and initialised once (again after a failed attempt, so a lost connection can be retried). */
-export function getTilerClient(source: EngineSource = {}): Promise<TilerClient> {
+/** The page's raster worker: started and initialised once (again after a failed attempt, so a lost connection can be retried, and after the worker itself failed). */
+export async function getTilerClient(source: EngineSource = {}): Promise<TilerClient> {
+  const current = client
+  if (current && (await current.catch(() => null))?.stopped && client === current) client = null
   if (!client) {
     const attempt = (async (): Promise<TilerClient> => {
       const bytes = await loadRasterEngineBytes(source)
