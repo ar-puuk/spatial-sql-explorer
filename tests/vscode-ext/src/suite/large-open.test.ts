@@ -67,6 +67,23 @@ suite('Spec 007 US1: large files open in VS Code', () => {
     assert.strictEqual(s.facts?.crs.label, 'EPSG:4326 (WGS84)')
   })
 
+  test('a file larger than one transfer chunk (32 MiB) opens when partial reads fail', async function () {
+    this.timeout(120000)
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'se-large-')), 'padded.geojson')
+    // Three points and 40 MiB of blanks: large to send, quick to read.
+    const points = [1, 2, 3].map((id) => JSON.stringify({ type: 'Feature', properties: { id }, geometry: { type: 'Point', coordinates: [-112 + id, 40] } }))
+    fs.writeFileSync(file, `{"type":"FeatureCollection",${' '.repeat(40 * 1024 * 1024)}"features":[${points.join(',')}]}`)
+    await vscode.commands.executeCommand('spatialExplorer._forceBytesFallback', true)
+    try {
+      const s = await openReady(file)
+      assert.strictEqual(s.facts?.rows, 3)
+      assert.strictEqual(((await vscode.commands.executeCommand('spatialExplorer._getSourceStats')) as SourceStats).chunksSent, true)
+    } finally {
+      await vscode.commands.executeCommand('spatialExplorer._forceBytesFallback', false)
+      fs.rmSync(path.dirname(file), { recursive: true, force: true })
+    }
+  })
+
   test('when partial reads fail, the whole file is read instead, and the viewer says why (FR-015)', async function () {
     this.timeout(90000)
     await vscode.commands.executeCommand('spatialExplorer._forceBytesFallback', true)
