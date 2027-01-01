@@ -63,6 +63,27 @@ suite('Host integration: theme-matched basemap, context command, file changes', 
     assert.strictEqual(state?.basemapId, 'openfreemap-dark', 'high contrast (dark) uses the dark default')
   })
 
+  test('the status bar follows the viewer in front, and empties when none is', async function () {
+    this.timeout(120000)
+    const bar = (): Thenable<string[]> => vscode.commands.executeCommand('spatialExplorer._getStatusBar')
+    const open = async (name: string): Promise<string[]> => {
+      await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.file(path.resolve(__dirname, '../../fixtures', name)), 'spatialExplorer.editorOption')
+      const state = await poll(loadState, (s) => !!s && s.loadState !== 'loading', 45000)
+      assert.strictEqual(state?.loadState, 'ready', state?.errorMessage ?? '')
+      return poll(bar, (t) => t.some((x) => x.includes('list-flat')), 10000)
+    }
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+    const first = await open('roads-traffic.geojson')
+    const second = await open('crashes.geojson')
+    assert.notDeepStrictEqual(first, second)
+    await vscode.commands.executeCommand('workbench.action.previousEditor')
+    assert.deepStrictEqual(await poll(bar, (t) => t.join() === first.join(), 5000), first)
+    await vscode.commands.executeCommand('workbench.action.nextEditor')
+    assert.deepStrictEqual(await poll(bar, (t) => t.join() === second.join(), 5000), second)
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors')
+    assert.deepStrictEqual(await poll(bar, (t) => t.length === 0, 5000), [])
+  })
+
   test('"Open in Spatial Explorer" opens the file in the viewer', async function () {
     this.timeout(60000)
     await vscode.commands.executeCommand('workbench.action.closeAllEditors')

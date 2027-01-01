@@ -289,7 +289,11 @@ self.addEventListener('message', (event: MessageEvent<ToWorker>) => {
       reply({ id: m.id, ok: true, result }, bytes ? [bytes] : layers)
     },
     (err: unknown) => {
-      const e = explainGdalError(recent.length && !(err instanceof GdbError) ? new Error(`${err instanceof Error ? err.message : String(err)} ${recent.join(' ')}`) : err)
+      // Said here: only the message and the code reach the page, not what kind of error it was.
+      const full = err instanceof DOMException && err.name === 'QuotaExceededError'
+      const e = full
+        ? new GdbError('The browser has no room to keep the converted layer. Clear the stored layers (the button in the header) or free some disk space.', 'too-large')
+        : explainGdalError(recent.length && !(err instanceof GdbError) ? new Error(`${err instanceof Error ? err.message : String(err)} ${recent.join(' ')}`) : err)
       reply({ id: m.id, ok: false, message: e.message, code: e.code })
     }
   )

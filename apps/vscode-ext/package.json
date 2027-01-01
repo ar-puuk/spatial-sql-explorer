@@ -44,6 +44,12 @@
   "activationEvents": [
     "onStartupFinished"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Spatial Explorer runs SQL written in the files it opens (layer styles can hold expressions). Trust the workspace to use it."
+    }
+  },
   "contributes": {
     "configuration": {
       "title": "Spatial Explorer",

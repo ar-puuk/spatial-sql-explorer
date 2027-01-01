@@ -96,3 +96,14 @@ export class GdbError extends Error {
     this.name = 'GdbError'
   }
 }
+
+/** `work`, or a cancelled error as soon as `signal` says so (the work itself may go on). */
+export function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work
+  return new Promise<T>((resolve, reject) => {
+    const cancel = (): void => reject(new GdbError('Cancelled.', 'cancelled'))
+    if (signal.aborted) cancel()
+    else signal.addEventListener('abort', cancel, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
+  })
+}

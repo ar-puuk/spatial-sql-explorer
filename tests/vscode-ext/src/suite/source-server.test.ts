@@ -5,6 +5,7 @@ import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as http from 'http'
 import * as path from 'path'
+import * as os from 'os'
 import * as vscode from 'vscode'
 
 interface ServerForTests {
@@ -123,6 +124,47 @@ suite('Spec 007: loopback source server', () => {
     assert.strictEqual(r.status, 204)
     assert.match(String(r.headers['access-control-allow-headers']), /Range/i)
     assert.match(String(r.headers['access-control-allow-methods']), /HEAD/)
+  })
+
+  test('an empty file is answered, with or without a Range', async () => {
+    const empty = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'se-empty-')), 'empty.dbf')
+    fs.writeFileSync(empty, '')
+    server.addFiles(token, [{ name: 'empty.dbf', fsPath: empty }])
+    const r = await Promise.race([request(port, 'GET', route('empty.dbf'), origin), new Promise<null>((done) => setTimeout(() => done(null), 5000))])
+    assert.ok(r, 'the request was answered')
+    assert.strictEqual(r.status, 200)
+    assert.strictEqual(r.body.length, 0)
+  })
+
+  test('a reader that goes away leaves no file open', async () => {
+    const opened: fs.ReadStream[] = []
+    const mutable = (await import('module')).createRequire(__filename)('fs') as typeof fs
+    const real = mutable.createReadStream
+    mutable.createReadStream = ((...args: Parameters<typeof real>) => {
+      const stream = real(...args)
+      opened.push(stream)
+      return stream
+    }) as typeof real
+    try {
+      for (let i = 0; i < 5; i++) {
+        await new Promise<void>((done) => {
+          const req = http.request({ host: '127.0.0.1', port, method: 'GET', path: route('parcels-10k.parquet'), headers: origin }, (res) => {
+            res.once('data', () => {
+              req.destroy()
+              done()
+            })
+            res.on('error', () => {})
+          })
+          req.on('error', () => {})
+          req.end()
+        })
+      }
+      await new Promise((r) => setTimeout(r, 500))
+    } finally {
+      mutable.createReadStream = real
+    }
+    assert.strictEqual(opened.length, 5)
+    assert.ok(opened.every((s) => s.destroyed), 'every file was closed')
   })
 
   test('sidecars are served by name', async () => {

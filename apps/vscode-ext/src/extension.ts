@@ -6,7 +6,7 @@ import * as fs from 'fs'
 import { BASEMAP_HOSTS } from './basemapHosts.generated'
 import { DEFAULT_CACHE_LIMIT_MB, GdbNodeReader, type GdbSource } from './gdbReader'
 import { gtfsFolderZip, gtfsMarkerIn } from './gtfsFolder'
-import type { GdbCatalog, GdbLayerInfo, GdbProgress } from '../../../packages/core/src/gdb/types'
+import type { GdbLayerInfo, GdbProgress } from '../../../packages/core/src/gdb/types'
 
 // SpatialExplorerDocument — minimal CustomDocument wrapper. No in-memory
 // model beyond the URI: DuckDB-WASM (inside the webview) owns the actual
@@ -72,8 +72,17 @@ const CHUNK_BYTES = 32 * 1024 * 1024
 /** Test hook (spec 005): the next data export is written here, without a dialog. */
 let nextExportPath: string | null = null
 
-/** Chunks of data exports in flight, per transfer (spec 005, contracts/host-and-ui.md). */
-const pendingSaves = new Map<number, string[]>()
+type StatusUpdate = Omit<Extract<WebviewToHostMessage, { type: 'statusUpdate' }>, 'type'>
+
+/** What the host keeps for one open viewer. Every viewer numbers its requests and transfers from 1, so nothing here is shared. */
+interface Viewer {
+  /** Chunks of data exports in flight, per transfer (spec 005, contracts/host-and-ui.md). */
+  saves: Map<number, string[]>
+  /** Spec 013: geodatabase and feed requests in flight, so the webview's Cancel can stop one. */
+  aborts: Map<number, AbortController>
+  /** What the status bar says while this viewer is the active one. */
+  status: StatusUpdate
+}
 
 const DATA_FILTERS: Record<string, Record<string, string[]>> = {
   '.geojson': { GeoJSON: ['geojson', 'json'] },
@@ -283,7 +292,7 @@ function gdbReader(): GdbNodeReader {
 }
 
 class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvider<SpatialExplorerDocument> {
-  private panels = new Set<vscode.WebviewPanel>()
+  private panels = new Map<vscode.WebviewPanel, Viewer>()
   /** Spec 007: each viewer's loopback-server registration, and the files a whole-transfer fallback would send. */
   private sources = new Map<
     vscode.WebviewPanel,
@@ -292,9 +301,6 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
   private statusBarCrs: vscode.StatusBarItem
   private statusBarFeatureCount: vscode.StatusBarItem
   private statusBarCursor: vscode.StatusBarItem
-  /** Spec 026: the cursor item's coordinates and, when a raster is open, the band values under the cursor. */
-  private cursorText = ''
-  private pixelText = ''
   /** Spec 010: how the map draws the result; in tiles mode, Load all. */
   private statusBarDraw: vscode.StatusBarItem
 
@@ -313,14 +319,14 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
     lastLoadState = null
     lastOpenState = null
     lastMapViewState = null
-    this.panels.add(panel)
+    this.panels.set(panel, { saves: new Map(), aborts: new Map(), status: {} })
     // Spec edge case: a file changed on disk must not be silently presented
     // as current. The webview shows a "changed on disk, Reload" banner.
     const watcher = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(vscode.Uri.joinPath(document.uri, '..'), path.posix.basename(document.uri.path))
     )
     const notifyChanged = (): void => {
-      void panel.webview.postMessage({ type: 'sourceChanged' })
+      void this.post(panel, { type: 'sourceChanged' })
     }
     watcher.onDidChange(notifyChanged)
     watcher.onDidCreate(notifyChanged)
@@ -331,7 +337,7 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
     let dataChanged: ReturnType<typeof setTimeout> | null = null
     const notifyData = (): void => {
       if (dataChanged) clearTimeout(dataChanged)
-      dataChanged = setTimeout(() => void panel.webview.postMessage({ type: 'workspaceFilesChanged' }), 500)
+      dataChanged = setTimeout(() => void this.post(panel, { type: 'workspaceFilesChanged' }), 500)
     }
     dataWatcher.onDidCreate(notifyData)
     dataWatcher.onDidDelete(notifyData)
@@ -341,26 +347,14 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
       dataWatcher.dispose()
       if (dataChanged) clearTimeout(dataChanged)
       this.releaseSource(panel)
+      this.sources.delete(panel)
+      for (const abort of this.panels.get(panel)?.aborts.values() ?? []) abort.abort()
       this.panels.delete(panel)
-      this.statusBarCrs.hide()
-      this.statusBarFeatureCount.hide()
-      this.statusBarCursor.hide()
-      this.statusBarDraw.hide()
+      this.showStatus()
     })
     // Status bar items belong to the active viewer: hide them when another
     // editor takes focus, restore them when this one comes back.
-    panel.onDidChangeViewState(() => {
-      if (panel.active) {
-        if (this.statusBarCrs.text) this.statusBarCrs.show()
-        if (this.statusBarFeatureCount.text) this.statusBarFeatureCount.show()
-        if (this.statusBarDraw.text) this.statusBarDraw.show()
-      } else if (![...this.panels].some((p) => p.active)) {
-        this.statusBarCrs.hide()
-        this.statusBarFeatureCount.hide()
-        this.statusBarCursor.hide()
-        this.statusBarDraw.hide()
-      }
-    })
+    panel.onDidChangeViewState(() => this.showStatus())
 
     const webviewRoot = vscode.Uri.file(path.join(this.context.extensionPath, 'dist-webview'))
     const documentDir = vscode.Uri.file(path.dirname(document.uri.fsPath))
@@ -402,7 +396,7 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
         lastViewState = { basemapId: msg.basemapId, appearance: msg.appearance, basemapNotice: msg.basemapNotice, sourceChanged: msg.sourceChanged }
         if (msg.basemapNotice) log(`${path.posix.basename(document.uri.path)}: ${msg.basemapNotice}`)
       } else if (msg.type === 'engineFile') {
-        const reply = (result: unknown) => panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result })
+        const reply = (result: unknown) => this.post(panel, { type: 'requestResult', requestId: msg.requestId, result })
         void ensureEngineFile(this.context, msg, msg.refresh).then(
           (uri) => reply({ uri: panel.webview.asWebviewUri(uri).toString() }),
           (err: unknown) => {
@@ -415,25 +409,25 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
       } else if (msg.type === 'gtfsConvert') {
         void this.handleGtfs(panel, msg)
       } else if (msg.type === 'gdbCancel') {
-        this.gdbAborts.get(msg.requestId)?.abort()
+        this.panels.get(panel)?.aborts.get(msg.requestId)?.abort()
       } else if (msg.type === 'pruneEngineFiles') {
         void pruneEngineFiles(this.context, msg.keep)
       } else if (msg.type === 'loadState') {
         // Global, not per-workspace: a preference like the blank basemap
         // color should follow the user to every file and window.
-        void panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result: { value: this.context.globalState.get(`spatialExplorer.${msg.key}`) } })
+        void this.post(panel, { type: 'requestResult', requestId: msg.requestId, result: { value: this.context.globalState.get(`spatialExplorer.${msg.key}`) } })
       } else if (msg.type === 'saveState') {
         void this.context.globalState
           .update(`spatialExplorer.${msg.key}`, msg.value ?? undefined)
-          .then(() => panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result: {} }))
+          .then(() => this.post(panel, { type: 'requestResult', requestId: msg.requestId, result: {} }))
       } else if (msg.type === 'listWorkspaceFiles') {
         void listWorkspaceFiles(document.uri).then(
-          (files) => panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result: { files } }),
-          (err: unknown) => panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result: { files: [], error: String(err) } })
+          (files) => this.post(panel, { type: 'requestResult', requestId: msg.requestId, result: { files } }),
+          (err: unknown) => this.post(panel, { type: 'requestResult', requestId: msg.requestId, result: { files: [], error: String(err) } })
         )
       } else if (msg.type === 'resolveWorkspaceFiles') {
         void this.resolveWorkspaceFiles(panel, document.uri, msg.paths).then((results) =>
-          panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result: { results } })
+          this.post(panel, { type: 'requestResult', requestId: msg.requestId, result: { results } })
         )
       } else if (msg.type === 'getSecret' || msg.type === 'setSecret') {
         void this.handleSecret(panel, msg)
@@ -460,9 +454,10 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
       } else if (msg.type === 'selectionChanged') {
         lastSelection = msg.id
       } else if (msg.type === 'saveFileChunk') {
-        const chunks = pendingSaves.get(msg.transferId) ?? new Array<string>(msg.count)
+        const saves = this.panels.get(panel)?.saves
+        const chunks = saves?.get(msg.transferId) ?? new Array<string>(msg.count)
         chunks[msg.index] = msg.bytesBase64
-        pendingSaves.set(msg.transferId, chunks)
+        saves?.set(msg.transferId, chunks)
       } else if (msg.type === 'saveFileEnd') {
         void this.handleDataSave(panel, document.uri, msg)
       } else if (msg.type === 'saveFile' || msg.type === 'saveSidecar' || msg.type === 'pickTextFile') {
@@ -488,7 +483,7 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
     documentUri: vscode.Uri,
     msg: Extract<WebviewToHostMessage, { type: 'saveFile' | 'saveSidecar' | 'pickTextFile' }>
   ): Promise<void> {
-    const reply = (result: unknown): Thenable<boolean> => panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result })
+    const reply = (result: unknown): Thenable<boolean> => this.post(panel, { type: 'requestResult', requestId: msg.requestId, result })
     const dir = vscode.Uri.joinPath(documentUri, '..')
     const docName = path.posix.basename(documentUri.path)
     try {
@@ -554,9 +549,8 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
     documentUri: vscode.Uri,
     msg: Extract<WebviewToHostMessage, { type: 'saveFileEnd' }>
   ): Promise<void> {
-    const reply = (result: unknown): Thenable<boolean> => panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result })
-    const chunks = pendingSaves.get(msg.transferId) ?? []
-    pendingSaves.delete(msg.transferId)
+    const reply = (result: unknown): Thenable<boolean> => this.post(panel, { type: 'requestResult', requestId: msg.requestId, result })
+    const chunks = this.takeChunks(panel, msg.transferId)
     try {
       const bytes = Buffer.concat(chunks.map((c) => Buffer.from(c ?? '', 'base64')))
       if (bytes.length !== msg.totalBytes) throw new Error(`The export arrived incomplete (${bytes.length} of ${msg.totalBytes} bytes).`)
@@ -583,52 +577,53 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
     }
   }
 
-  private updateStatusBar(
-    panel: vscode.WebviewPanel,
-    msg: { crs?: string; featureCount?: number | null; summary?: string | null; countLabel?: 'features' | 'rows'; cursor?: { lon: number; lat: number; elevation?: number | null } | null; drawMode?: 'geojson' | 'tiles'; drawLoadAllAvailable?: boolean; pixel?: string | null }
-  ): void {
-    if (!panel.active) return
-    if (msg.drawMode) {
-      const tiles = msg.drawMode === 'tiles'
-      this.statusBarDraw.text = tiles ? '$(layers) Tiles · Load all' : '$(layers) All drawn'
-      this.statusBarDraw.tooltip = tiles
-        ? 'Over 100,000 features: drawn from tiles the engine builds as you move. Load all draws every feature at once (slower to open, then no work while panning).'
-        : 'Every feature is drawn from memory: panning needs no engine work.'
-      this.statusBarDraw.command = tiles && msg.drawLoadAllAvailable !== false ? 'spatialExplorer.loadAll' : undefined
-      this.statusBarDraw.show()
+  /** Sends a message to a viewer, unless it was closed while the answer was being prepared (a closed panel throws). */
+  private post(panel: vscode.WebviewPanel, message: unknown): Thenable<boolean> {
+    return this.panels.has(panel) ? panel.webview.postMessage(message) : Promise.resolve(false)
+  }
+
+  /** What a viewer says about itself, kept also while it is in the background. */
+  private updateStatusBar(panel: vscode.WebviewPanel, msg: StatusUpdate): void {
+    const viewer = this.panels.get(panel)
+    if (!viewer) return
+    const { crs, featureCount, summary, countLabel, cursor, drawMode, drawLoadAllAvailable, pixel } = msg
+    const s = viewer.status
+    if (drawMode) Object.assign(s, { drawMode, drawLoadAllAvailable })
+    if (crs) s.crs = crs
+    // A raster's summary and a layer's count share one item: a new one replaces the other, null clears it.
+    if (featureCount === null || summary === null || summary || typeof featureCount === 'number') Object.assign(s, { summary, featureCount, countLabel })
+    if (cursor !== undefined) s.cursor = cursor
+    // Spec 026: band values under the cursor arrive a moment after the coordinates.
+    if (pixel !== undefined || cursor === null) s.pixel = pixel
+    this.showStatus()
+  }
+
+  /** The status bar items of the active viewer; hidden when another editor has the focus. */
+  private showStatus(): void {
+    const s = [...this.panels].find(([p]) => p.active)?.[1].status ?? {}
+    const put = (item: vscode.StatusBarItem, text: string | null): void => {
+      item.text = text ?? ''
+      if (text) item.show()
+      else item.hide()
     }
-    if (msg.crs) {
-      this.statusBarCrs.text = `$(globe) ${msg.crs}`
-      this.statusBarCrs.show()
-    }
-    if (msg.featureCount === null || msg.summary === null) {
-      this.statusBarFeatureCount.text = ''
-      this.statusBarFeatureCount.hide()
-    }
-    if (msg.summary) {
-      // Spec 026: a raster's size and bands, in the count item.
-      this.statusBarFeatureCount.text = `$(file-media) ${msg.summary}`
-      this.statusBarFeatureCount.show()
-    }
-    if (typeof msg.featureCount === 'number') {
-      const unit = msg.countLabel === 'rows' ? (msg.featureCount === 1 ? 'row' : 'rows') : msg.featureCount === 1 ? 'feature' : 'features'
-      this.statusBarFeatureCount.text = `$(list-flat) ${msg.featureCount.toLocaleString()} ${unit}`
-      this.statusBarFeatureCount.show()
-    }
-    if (msg.cursor) {
-      this.cursorText = `${msg.cursor.lat.toFixed(5)}, ${msg.cursor.lon.toFixed(5)}${typeof msg.cursor.elevation === 'number' ? ` · ${Math.round(msg.cursor.elevation).toLocaleString('en-US')} m` : ''}`
-      this.statusBarCursor.text = this.pixelText ? `${this.cursorText} · ${this.pixelText}` : this.cursorText
-      this.statusBarCursor.show()
-    } else if (msg.cursor === null) {
-      this.cursorText = ''
-      this.pixelText = ''
-      this.statusBarCursor.hide()
-    }
-    if (msg.pixel !== undefined) {
-      // Spec 026: band values under the cursor, appended to the coordinates (a separate message, a moment later).
-      this.pixelText = msg.pixel ?? ''
-      if (this.cursorText) this.statusBarCursor.text = this.pixelText ? `${this.cursorText} · ${this.pixelText}` : this.cursorText
-    }
+    const tiles = s.drawMode === 'tiles'
+    this.statusBarDraw.tooltip = tiles
+      ? 'Over 100,000 features: drawn from tiles the engine builds as you move. Load all draws every feature at once (slower to open, then no work while panning).'
+      : 'Every feature is drawn from memory: panning needs no engine work.'
+    this.statusBarDraw.command = tiles && s.drawLoadAllAvailable !== false ? 'spatialExplorer.loadAll' : undefined
+    put(this.statusBarDraw, s.drawMode ? (tiles ? '$(layers) Tiles · Load all' : '$(layers) All drawn') : null)
+    put(this.statusBarCrs, s.crs ? `$(globe) ${s.crs}` : null)
+    const n = s.featureCount
+    const unit = s.countLabel === 'rows' ? (n === 1 ? 'row' : 'rows') : n === 1 ? 'feature' : 'features'
+    put(this.statusBarFeatureCount, typeof n === 'number' ? `$(list-flat) ${n.toLocaleString()} ${unit}` : s.summary ? `$(file-media) ${s.summary}` : null)
+    const c = s.cursor
+    const place = c ? `${c.lat.toFixed(5)}, ${c.lon.toFixed(5)}${typeof c.elevation === 'number' ? ` · ${Math.round(c.elevation).toLocaleString('en-US')} m` : ''}` : null
+    put(this.statusBarCursor, place && s.pixel ? `${place} · ${s.pixel}` : place)
+  }
+
+  /** Test hook: what the status bar shows. */
+  statusTexts(): string[] {
+    return [this.statusBarCrs, this.statusBarFeatureCount, this.statusBarDraw].map((i) => i.text).filter(Boolean)
   }
 
   /**
@@ -649,7 +644,7 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
     const maplibreWorkerUri = panel.webview.asWebviewUri(vscode.Uri.joinPath(webviewRoot, 'maplibre', 'maplibre-gl-worker.mjs'))
     const primaryName = path.basename(documentUri.fsPath)
     panel.title = shownName
-    await panel.webview.postMessage({
+    await this.post(panel, {
       type: 'assets',
       maplibreWorkerUrl: maplibreWorkerUri.toString(),
       placeSearchEnabled: placeSearchEnabled(),
@@ -706,7 +701,7 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
         serverError = `files from ${documentUri.scheme}: can't be served locally`
       }
       this.sources.set(panel, { token, urlBase, documentUri, files, chunksSent: false })
-      await panel.webview.postMessage({
+      await this.post(panel, {
         type: 'fileSource',
         name: primaryName,
         size,
@@ -719,7 +714,7 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
         testOverrides,
       })
     } catch (err) {
-      await panel.webview.postMessage({
+      await this.post(panel, {
         type: 'triggerError',
         message: `Could not read "${path.basename(documentUri.fsPath)}": ${err instanceof Error ? err.message : String(err)}`,
       })
@@ -736,9 +731,9 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
         await this.sendFile(panel, transferId, file.name, bytes, file.isPrimary)
       }
       source.chunksSent = true
-      await panel.webview.postMessage({ type: 'initFilesDone', transferId })
+      await this.post(panel, { type: 'initFilesDone', transferId })
     } catch (err) {
-      await panel.webview.postMessage({
+      await this.post(panel, {
         type: 'initFilesFailed',
         transferId,
         message: `Could not read "${path.basename(source.documentUri.fsPath)}": ${err instanceof Error ? err.message : String(err)}`,
@@ -760,18 +755,18 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
 
   /** Test hook (spec 008 T066): the CSP of the active viewer's page. */
   activeCsp(): string | null {
-    const panel = [...this.panels].find((p) => p.active) ?? [...this.panels][0]
+    const panel = [...this.panels.keys()].find((p) => p.active) ?? [...this.panels.keys()][0]
     return panel ? (/http-equiv="Content-Security-Policy" content="([^"]*)"/.exec(panel.webview.html)?.[1] ?? null) : null
   }
 
   /** Spec 008: tells every open viewer about a changed setting. */
   postPreferences(): void {
-    for (const panel of this.panels) void panel.webview.postMessage({ type: 'preferences', placeSearchEnabled: placeSearchEnabled() })
+    for (const panel of this.panels.keys()) void this.post(panel, { type: 'preferences', placeSearchEnabled: placeSearchEnabled() })
   }
 
   /** Test hook (spec 007): the active viewer's bytes served, and whether a whole transfer was sent. */
   sourceStats(): { bytes: number; requests: number; size: number; chunksSent: boolean } | null {
-    const panel = [...this.panels].find((p) => p.active) ?? [...this.panels][0]
+    const panel = [...this.panels.keys()].find((p) => p.active) ?? [...this.panels.keys()][0]
     const source = panel ? this.sources.get(panel) : undefined
     if (!source) return null
     const stats = source.token ? sourceServer.statsFor(source.token) : undefined
@@ -781,12 +776,12 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
   private async sendFile(panel: vscode.WebviewPanel, transferId: number, fileName: string, bytes: Uint8Array, isPrimary: boolean): Promise<void> {
     const totalBytes = bytes.byteLength
     const chunkCount = Math.max(1, Math.ceil(totalBytes / CHUNK_BYTES))
-    await panel.webview.postMessage({ type: 'initFileStart', transferId, fileName, totalBytes, isPrimary })
+    await this.post(panel, { type: 'initFileStart', transferId, fileName, totalBytes, isPrimary })
     for (let i = 0; i < chunkCount; i++) {
       const start = i * CHUNK_BYTES
       const end = Math.min(start + CHUNK_BYTES, totalBytes)
       const chunkBase64 = Buffer.from(bytes.buffer, bytes.byteOffset + start, end - start).toString('base64')
-      await panel.webview.postMessage({ type: 'initFileChunk', transferId, fileName, bytesBase64: chunkBase64 })
+      await this.post(panel, { type: 'initFileChunk', transferId, fileName, bytesBase64: chunkBase64 })
     }
   }
 
@@ -851,24 +846,27 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
     return out
   }
 
-  /** Spec 013: requests in flight, so the webview's Cancel can stop one. */
-  private gdbAborts = new Map<number, AbortController>()
-  /** The catalog of each geodatabase listed in this window (convert needs its domains). */
-  private gdbCatalogs = new Map<string, GdbCatalog>()
+  /** The chunks that arrived for a viewer's transfer, which ends with this. */
+  private takeChunks(panel: vscode.WebviewPanel, transferId: number): string[] {
+    const saves = this.panels.get(panel)?.saves
+    const chunks = saves?.get(transferId) ?? []
+    saves?.delete(transferId)
+    return chunks
+  }
 
   /** Lists a geodatabase's layers, or converts one layer into the cache and serves it to the webview. */
   private async handleGdb(panel: vscode.WebviewPanel, documentUri: vscode.Uri, msg: Extract<WebviewToHostMessage, { type: 'gdbList' | 'gdbConvert' }>): Promise<void> {
-    const reply = (result: unknown): Thenable<boolean> => panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result })
-    const progress = (step: GdbProgress): void => void panel.webview.postMessage({ type: 'gdbProgress', requestId: msg.requestId, step })
+    const reply = (result: unknown): Thenable<boolean> => this.post(panel, { type: 'requestResult', requestId: msg.requestId, result })
+    const progress = (step: GdbProgress): void => void this.post(panel, { type: 'gdbProgress', requestId: msg.requestId, step })
     const abort = new AbortController()
-    this.gdbAborts.set(msg.requestId, abort)
+    this.panels.get(panel)?.aborts.set(msg.requestId, abort)
     try {
       const source = gdbSourceOf(documentUri)
       if (!source) return void reply({ error: 'This geodatabase is not on a disk this window can read.', code: 'unreadable' })
       const name = displayNameOf(documentUri)
       const reader = gdbReader()
-      const catalog = this.gdbCatalogs.get(source.fsPath) ?? (await reader.list(source, name, { signal: abort.signal, onProgress: progress }))
-      this.gdbCatalogs.set(source.fsPath, catalog)
+      // Kept by the reader with its cache, by the files' sizes and times: a changed geodatabase is listed again.
+      const catalog = await reader.list(source, name, { signal: abort.signal, onProgress: progress })
       if (msg.type === 'gdbList') return void reply({ catalog })
       const layer = catalog.layers.find((l) => l.name === msg.layer.name)
       if (!layer) return void reply({ error: `The layer "${msg.layer.name}" is not in this geodatabase.`, code: 'unreadable' })
@@ -883,21 +881,20 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
       log(`geodatabase: ${err instanceof Error ? err.message : String(err)}`)
       return void reply({ error: err instanceof Error ? err.message : String(err), code })
     } finally {
-      this.gdbAborts.delete(msg.requestId)
+      this.panels.get(panel)?.aborts.delete(msg.requestId)
     }
   }
 
   /** Spec 024: GDAL's geometry layers of a GTFS feed, converted into the cache and served to the webview. */
   private async handleGtfs(panel: vscode.WebviewPanel, msg: Extract<WebviewToHostMessage, { type: 'gtfsConvert' }>): Promise<void> {
-    const reply = (result: unknown): Thenable<boolean> => panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result })
-    const progress = (step: GdbProgress): void => void panel.webview.postMessage({ type: 'gdbProgress', requestId: msg.requestId, step })
+    const reply = (result: unknown): Thenable<boolean> => this.post(panel, { type: 'requestResult', requestId: msg.requestId, result })
+    const progress = (step: GdbProgress): void => void this.post(panel, { type: 'gdbProgress', requestId: msg.requestId, step })
     const abort = new AbortController()
-    this.gdbAborts.set(msg.requestId, abort)
+    this.panels.get(panel)?.aborts.set(msg.requestId, abort)
     try {
       const token = this.sources.get(panel)?.token
       if (!token) return void reply({ error: "This window can't serve files to the viewer, so the feed can't be shown.", code: 'unreadable' })
-      const chunks = pendingSaves.get(msg.transferId) ?? []
-      pendingSaves.delete(msg.transferId)
+      const chunks = this.takeChunks(panel, msg.transferId)
       const zip = Buffer.concat(chunks.map((c) => Buffer.from(c ?? '', 'base64')))
       if (zip.length !== msg.totalBytes) throw new Error(`The feed arrived incomplete (${zip.length} of ${msg.totalBytes} bytes).`)
       const paths = await gdbReader().convertFeed(new Uint8Array(zip.buffer, zip.byteOffset, zip.length), msg.layers, { signal: abort.signal, onProgress: progress })
@@ -913,7 +910,7 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
       log(`gtfs: ${err instanceof Error ? err.message : String(err)}`)
       return void reply({ error: err instanceof Error ? err.message : String(err), code })
     } finally {
-      this.gdbAborts.delete(msg.requestId)
+      this.panels.get(panel)?.aborts.delete(msg.requestId)
     }
   }
 
@@ -925,7 +922,7 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
 
   /** Spec 010: basemap API keys in SecretStorage; only `basemapKey.<provider>` names. */
   private async handleSecret(panel: vscode.WebviewPanel, msg: Extract<WebviewToHostMessage, { type: 'getSecret' | 'setSecret' }>): Promise<void> {
-    const reply = (result: unknown): Thenable<boolean> => panel.webview.postMessage({ type: 'requestResult', requestId: msg.requestId, result })
+    const reply = (result: unknown): Thenable<boolean> => this.post(panel, { type: 'requestResult', requestId: msg.requestId, result })
     if (!SECRET_NAME.test(msg.name)) {
       await reply({ error: `Not a basemap key name: ${msg.name}` })
       return
@@ -978,30 +975,30 @@ class SpatialExplorerEditorProvider implements vscode.CustomReadonlyEditorProvid
    * one). Returns false, after a short message, when no viewer is active.
    */
   openExportInActive(): boolean {
-    const panel = [...this.panels].find((p) => p.active)
+    const panel = [...this.panels.keys()].find((p) => p.active)
     if (!panel) {
       void vscode.window.showInformationMessage('Open a file in Spatial Explorer to export its data.')
       return false
     }
-    void panel.webview.postMessage({ type: 'openExport' })
+    void this.post(panel, { type: 'openExport' })
     return true
   }
 
   /** Test-only: posts a message to whichever viewer is active (or the only one). */
   postToActive(message: unknown): void {
-    const panel = [...this.panels].find((p) => p.active) ?? [...this.panels][0]
-    void panel?.webview.postMessage(message)
+    const panel = [...this.panels.keys()].find((p) => p.active) ?? [...this.panels.keys()][0]
+    if (panel) void this.post(panel, message)
   }
 
   /** Test-only (T015): posts a testSelectFeature message to whichever panel is active. */
   testSelectFeature(id: string | number | null): void {
-    const panel = [...this.panels].find((p) => p.active) ?? [...this.panels][0]
-    void panel?.webview.postMessage({ type: 'testSelectFeature', id })
+    const panel = [...this.panels.keys()].find((p) => p.active) ?? [...this.panels.keys()][0]
+    if (panel) void this.post(panel, { type: 'testSelectFeature', id })
   }
 }
 
 /** Formats the 'default' editor claims; the rest open via the 'option' editor. */
-const DEFAULT_EDITOR_EXTENSIONS = new Set(['.gpkg', '.fgb', '.flatgeobuf', '.shp', '.geoparquet', '.tif', '.tiff'])
+const DEFAULT_EDITOR_EXTENSIONS = new Set(['.gpkg', '.fgb', '.flatgeobuf', '.shp', '.geoparquet', '.pmtiles', '.tif', '.tiff'])
 
 /**
  * Files passed on the command line at launch (`code parcels.gpkg`) are
@@ -1028,6 +1025,66 @@ async function reopenBinaryTabsFromStartup(): Promise<void> {
 export interface ExtensionApi {
   sourceServerForTests: Pick<typeof sourceServer, 'register' | 'release' | 'isListening' | 'addFiles' | 'statsFor'>
   resolveInsideForTests: typeof resolveInside
+}
+
+/** Test-only commands (`tests/vscode-ext`, `scripts/screenshots.mjs`). */
+function testCommands(context: vscode.ExtensionContext, provider: SpatialExplorerEditorProvider): vscode.Disposable[] {
+  return [
+    vscode.commands.registerCommand('spatialExplorer._getStatusBar', () => provider.statusTexts()),
+    vscode.commands.registerCommand('spatialExplorer._getLoadState', () => lastLoadState),
+    // Spec 008 T066: the active viewer's Content-Security-Policy.
+    vscode.commands.registerCommand('spatialExplorer._getCsp', () => provider.activeCsp()),
+    vscode.commands.registerCommand('spatialExplorer._getViewState', () => lastViewState),
+    // Spec 002 test hooks: drive and observe queries in the active viewer.
+    vscode.commands.registerCommand('spatialExplorer._runQuery', (sql: string) =>
+      provider.postToActive({ type: 'testRunQuery', sql })
+    ),
+    vscode.commands.registerCommand('spatialExplorer._cancelOpen', () => provider.postToActive({ type: 'testCancelOpen' })),
+    vscode.commands.registerCommand('spatialExplorer._cancelQuery', () => provider.postToActive({ type: 'testCancelQuery' })),
+    vscode.commands.registerCommand('spatialExplorer._getQueryState', () => lastQueryState),
+    // Spec 003 test hooks: read the resolved style, apply a style, save it.
+    vscode.commands.registerCommand('spatialExplorer._getStyleState', () => lastStyleState),
+    // Spec 008 T026: table columns, filters and selection.
+    vscode.commands.registerCommand('spatialExplorer._getTableState', () => lastTableState),
+    vscode.commands.registerCommand('spatialExplorer._setFilter', (column: string, filter: unknown) => provider.postToActive({ type: 'testSetFilter', column, filter })),
+    vscode.commands.registerCommand('spatialExplorer._switchLayer', (name: string) => provider.postToActive({ type: 'testSwitchLayer', column: name })),
+    vscode.commands.registerCommand('spatialExplorer._setHiddenColumns', (hidden: string[]) => provider.postToActive({ type: 'testSetHiddenColumns', hidden })),
+    // Spec 005 test hooks: run an export, read its state.
+    vscode.commands.registerCommand('spatialExplorer._runExport', (request: unknown) => provider.postToActive({ type: 'testRunExport', request })),
+    vscode.commands.registerCommand('spatialExplorer._getExportState', () => lastExportState),
+    // Spec 007 test hooks: bytes served per viewer, a forced whole-transfer fallback, the open state.
+    vscode.commands.registerCommand('spatialExplorer._getSourceStats', () => provider.sourceStats()),
+    vscode.commands.registerCommand('spatialExplorer._forceBytesFallback', (on: boolean) => {
+      forceBytesFallback = on
+    }),
+    vscode.commands.registerCommand('spatialExplorer._getOpenState', () => lastOpenState),
+    // Spec 007 test hooks: thresholds for the next viewers (cap…), the drawn map view, the camera.
+    vscode.commands.registerCommand('spatialExplorer._setTestOverrides', (o: Record<string, unknown> | null) => {
+      testOverrides = o ?? {}
+    }),
+    vscode.commands.registerCommand('spatialExplorer._getMapView', () => lastMapViewState),
+    vscode.commands.registerCommand('spatialExplorer._jumpTo', (lon: number, lat: number, zoom: number) => provider.postToActive({ type: 'testJumpTo', lon, lat, zoom })),
+    // Spec 005 test hook: write the next data export to this path (no dialog).
+    vscode.commands.registerCommand('spatialExplorer._saveNextExportTo', (fsPath: string) => {
+      nextExportPath = fsPath
+    }),
+    vscode.commands.registerCommand('spatialExplorer._setStyle', (style: unknown) => provider.postToActive({ type: 'testSetStyle', style })),
+    vscode.commands.registerCommand('spatialExplorer._saveStyle', () => provider.postToActive({ type: 'testSaveStyle' })),
+    // Spec 008 T012: the Save button's menu (pair with _saveNextExportTo for formats other than the sidecar).
+    vscode.commands.registerCommand('spatialExplorer._saveStyleAs', (format: string) => provider.postToActive({ type: 'testSaveStyleAs', format })),
+    // Spec 008 US7 T081: export the map image (pair with _saveNextExportTo).
+    vscode.commands.registerCommand('spatialExplorer._exportMapImage', (scale: number, format?: string, paper?: string, title?: string, furniture?: boolean) =>
+      provider.postToActive({ type: 'testExportMapImage', scale, format, paper, title, furniture })
+    ),
+    vscode.commands.registerCommand('spatialExplorer._getLogLines', () => [...recentLogLines]),
+    // Spec 008 research §15: where the engine's local copy lives, and what was downloaded this session.
+    vscode.commands.registerCommand('spatialExplorer._getEngineDownloads', () => ({ dir: engineDir(context).fsPath, downloaded: [...engineDownloadLog] })),
+    vscode.commands.registerCommand('spatialExplorer._testSelectFeature', (id: string | number | null) => {
+      lastSelection = null
+      provider.testSelectFeature(id)
+    }),
+    vscode.commands.registerCommand('spatialExplorer._getSelection', () => lastSelection)
+  ]
 }
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
@@ -1113,68 +1170,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       const viewType = DEFAULT_EDITOR_EXTENSIONS.has(ext) ? 'spatialExplorer.editor' : 'spatialExplorer.editorOption'
       await vscode.commands.executeCommand('vscode.openWith', target, viewType)
     }),
-    vscode.commands.registerCommand('spatialExplorer._getLoadState', () => lastLoadState),
     vscode.commands.registerCommand('spatialExplorer.clearGdbCache', () => {
       const removed = gdbReader().clearCache()
       void vscode.window.showInformationMessage(removed.files ? `Cleared the geodatabase cache (${(removed.bytes / 1024 / 1024).toFixed(0)} MB).` : 'The geodatabase cache is empty.')
     }),
-    // Spec 008 T066: the active viewer's Content-Security-Policy.
-    vscode.commands.registerCommand('spatialExplorer._getCsp', () => provider.activeCsp()),
-    vscode.commands.registerCommand('spatialExplorer._getViewState', () => lastViewState),
-    // Spec 002 test hooks: drive and observe queries in the active viewer.
-    vscode.commands.registerCommand('spatialExplorer._runQuery', (sql: string) =>
-      provider.postToActive({ type: 'testRunQuery', sql })
-    ),
     vscode.commands.registerCommand('spatialExplorer.exportData', () => provider.openExportInActive()),
-    vscode.commands.registerCommand('spatialExplorer._cancelOpen', () => provider.postToActive({ type: 'testCancelOpen' })),
-    vscode.commands.registerCommand('spatialExplorer._cancelQuery', () => provider.postToActive({ type: 'testCancelQuery' })),
-    vscode.commands.registerCommand('spatialExplorer._getQueryState', () => lastQueryState),
-    // Spec 003 test hooks: read the resolved style, apply a style, save it.
-    vscode.commands.registerCommand('spatialExplorer._getStyleState', () => lastStyleState),
-    // Spec 008 T026: table columns, filters and selection.
-    vscode.commands.registerCommand('spatialExplorer._getTableState', () => lastTableState),
-    vscode.commands.registerCommand('spatialExplorer._setFilter', (column: string, filter: unknown) => provider.postToActive({ type: 'testSetFilter', column, filter })),
-    vscode.commands.registerCommand('spatialExplorer._switchLayer', (name: string) => provider.postToActive({ type: 'testSwitchLayer', column: name })),
-    vscode.commands.registerCommand('spatialExplorer._setHiddenColumns', (hidden: string[]) => provider.postToActive({ type: 'testSetHiddenColumns', hidden })),
-    // Spec 005 test hooks: run an export, read its state.
-    vscode.commands.registerCommand('spatialExplorer._runExport', (request: unknown) => provider.postToActive({ type: 'testRunExport', request })),
-    vscode.commands.registerCommand('spatialExplorer._getExportState', () => lastExportState),
-    // Spec 007 test hooks: bytes served per viewer, a forced whole-transfer fallback, the open state.
-    vscode.commands.registerCommand('spatialExplorer._getSourceStats', () => provider.sourceStats()),
-    vscode.commands.registerCommand('spatialExplorer._forceBytesFallback', (on: boolean) => {
-      forceBytesFallback = on
-    }),
-    vscode.commands.registerCommand('spatialExplorer._getOpenState', () => lastOpenState),
-    // Spec 007 test hooks: thresholds for the next viewers (cap…), the drawn map view, the camera.
-    vscode.commands.registerCommand('spatialExplorer._setTestOverrides', (o: Record<string, unknown> | null) => {
-      testOverrides = o ?? {}
-    }),
-    vscode.commands.registerCommand('spatialExplorer._getMapView', () => lastMapViewState),
     // Spec 010: the status bar's Load all (hidden from the palette: it acts on the active viewer).
-    vscode.commands.registerCommand('spatialExplorer.loadAll', () => provider.postToActive({ type: 'loadAll' })),
-    vscode.commands.registerCommand('spatialExplorer._jumpTo', (lon: number, lat: number, zoom: number) => provider.postToActive({ type: 'testJumpTo', lon, lat, zoom })),
-
-    // Spec 005 test hook: write the next data export to this path (no dialog).
-    vscode.commands.registerCommand('spatialExplorer._saveNextExportTo', (fsPath: string) => {
-      nextExportPath = fsPath
-    }),
-    vscode.commands.registerCommand('spatialExplorer._setStyle', (style: unknown) => provider.postToActive({ type: 'testSetStyle', style })),
-    vscode.commands.registerCommand('spatialExplorer._saveStyle', () => provider.postToActive({ type: 'testSaveStyle' })),
-    // Spec 008 T012: the Save button's menu (pair with _saveNextExportTo for formats other than the sidecar).
-    vscode.commands.registerCommand('spatialExplorer._saveStyleAs', (format: string) => provider.postToActive({ type: 'testSaveStyleAs', format })),
-    // Spec 008 US7 T081: export the map image (pair with _saveNextExportTo).
-    vscode.commands.registerCommand('spatialExplorer._exportMapImage', (scale: number, format?: string, paper?: string, title?: string, furniture?: boolean) =>
-      provider.postToActive({ type: 'testExportMapImage', scale, format, paper, title, furniture })
-    ),
-    vscode.commands.registerCommand('spatialExplorer._getLogLines', () => [...recentLogLines]),
-    // Spec 008 research §15: where the engine's local copy lives, and what was downloaded this session.
-    vscode.commands.registerCommand('spatialExplorer._getEngineDownloads', () => ({ dir: engineDir(context).fsPath, downloaded: [...engineDownloadLog] })),
-    vscode.commands.registerCommand('spatialExplorer._testSelectFeature', (id: string | number | null) => {
-      lastSelection = null
-      provider.testSelectFeature(id)
-    }),
-    vscode.commands.registerCommand('spatialExplorer._getSelection', () => lastSelection)
+    vscode.commands.registerCommand('spatialExplorer.loadAll', () => provider.postToActive({ type: 'loadAll' }))
   )
+  // Commands that drive and observe a viewer from the tests: never in an installed extension, where any other extension could run them.
+  if (context.extensionMode !== vscode.ExtensionMode.Production) context.subscriptions.push(...testCommands(context, provider))
   return {
     sourceServerForTests: { register: sourceServer.register, release: sourceServer.release, isListening: sourceServer.isListening, addFiles: sourceServer.addFiles, statsFor: sourceServer.statsFor },
     resolveInsideForTests: resolveInside,

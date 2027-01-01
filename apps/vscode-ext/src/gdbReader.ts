@@ -10,7 +10,7 @@ import { gdalFileRefs } from '../../../packages/core/src/engineAssets'
 import { convertedName } from '../../../packages/core/src/gdb/gdalReader'
 import { layerDomains } from '../../../packages/core/src/gdb/catalog'
 import { gdbFolderOf, listZipNames } from '../../../packages/core/src/source/zip'
-import { GdbError, type ColumnDomains, type GdbCatalog, type GdbLayerInfo, type GdbProgress } from '../../../packages/core/src/gdb/types'
+import { GdbError, untilAborted, type ColumnDomains, type GdbCatalog, type GdbLayerInfo, type GdbProgress } from '../../../packages/core/src/gdb/types'
 import type { GdbSourceSpec, WorkerReply, WorkerRequest } from './gdbWorker'
 
 /** How long an idle reader process (about 300 MB once gdal3.js has loaded) is kept. */
@@ -101,11 +101,10 @@ export class GdbNodeReader {
     }
   }
 
-  private async ensureWorker(onProgress?: (p: GdbProgress) => void): Promise<ChildProcess> {
+  private ensureWorker(assets: { glue: string; dir: string; wasm: string; data: string }): ChildProcess {
     if (this.idle) clearTimeout(this.idle)
     this.idle = null
     if (this.worker) return this.worker
-    const assets = await this.loadAssets(onProgress)
     const worker = fork(path.join(__dirname, 'gdbWorker.cjs'), [JSON.stringify(assets)], { cwd: assets.dir, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, silent: true, execArgv: [] })
     worker.on('message', (m: WorkerReply) => {
       const p = this.pending.get(m.id)
@@ -130,8 +129,13 @@ export class GdbNodeReader {
 
   private async call<T>(request: Without<WorkerRequest, 'id'>, options: { signal?: AbortSignal; onProgress?: (p: GdbProgress) => void }): Promise<T> {
     const run = async (): Promise<T> => {
-      if (options.signal?.aborted) throw new GdbError('Cancelled.', 'cancelled')
-      const worker = await this.ensureWorker(options.onProgress)
+      const stopIfCancelled = (): void => {
+        if (options.signal?.aborted) throw new GdbError('Cancelled.', 'cancelled')
+      }
+      stopIfCancelled()
+      const assets = await this.loadAssets(options.onProgress)
+      stopIfCancelled()
+      const worker = this.ensureWorker(assets)
       const id = this.nextId++
       const done = new Promise<T>((resolve, reject) => {
         this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, progress: options.onProgress })
@@ -155,7 +159,8 @@ export class GdbNodeReader {
     }
     const next = this.queue.then(run, run)
     this.queue = next.catch(() => {})
-    return next
+    // Cancel answers at once, also while the reader downloads (which goes on, for the next time) or another call runs.
+    return untilAborted(next, options.signal)
   }
 
   stop(): void {
