@@ -3,7 +3,7 @@
 // run, and the user is told why. (Test builds serve the engine from
 // /engine-mirror with the same paths and hashes as the CDNs.)
 import { test, expect } from '@playwright/test'
-import { fixture, HAS_A5, needsA5, openFile, status } from './helpers'
+import { fixture, HAS_A5, openFile, status } from './helpers'
 
 test('a tampered engine download is refused with a clear message', async ({ page }) => {
   test.setTimeout(120000)
@@ -75,14 +75,13 @@ const cachedNames = (page: import('@playwright/test').Page) =>
   page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname.split('/').pop()!).sort(), ENGINE_CACHE)
 
 test('after the first start, the engine starts with the download servers unreachable', async ({ page }) => {
-  needsA5()
   test.setTimeout(120000)
   await page.route('https://tiles.openfreemap.org/**', (r) => r.abort())
   await page.goto('/?e2e=1')
   await page.locator('input[type="file"]').setInputFiles(fixture('sample.geojson'))
   await page.locator('.canvas-host[data-rendered-features]').waitFor({ state: 'attached', timeout: 60000 })
   await expect.poll(() => cachedNames(page)).toEqual([
-    'a5.duckdb_extension.wasm',
+    ...(HAS_A5 ? ['a5.duckdb_extension.wasm'] : []),
     'duckdb-browser-eh.worker.js',
     'duckdb-eh.wasm',
     'excel.duckdb_extension.wasm',
@@ -97,7 +96,8 @@ test('after the first start, the engine starts with the download servers unreach
   // No way to reach the engine's servers any more.
   let attempts = 0
   await page.route('**/engine-mirror/**', (route) => {
-    attempts++
+    // Where A5 can't be had it is asked for at every start, and a start without it must still work.
+    if (HAS_A5 || !route.request().url().includes('/a5.')) attempts++
     return route.abort('internetdisconnected')
   })
   await page.reload()
