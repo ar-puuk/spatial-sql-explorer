@@ -180,6 +180,10 @@ async function loadExtensions(conn: duckdb.AsyncDuckDBConnection, downloads: Ext
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }))
     try {
       await conn.query(`LOAD '${url}#/${name}.duckdb_extension.wasm'`)
+    } catch (err) {
+      // An optional one the engine refuses (a wrong build, say) must not keep every file from opening.
+      if (!OPTIONAL_EXTENSIONS.has(name)) throw err
+      console.warn(`Spatial Explorer: the ${name} extension could not be loaded; what needs it is not offered.`, err)
     } finally {
       URL.revokeObjectURL(url)
     }

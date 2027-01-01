@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Drawing and dialogs.** Undo and redo, keyboard focus and failure messages work where they did nothing. A crashed raster reader starts again by itself.
 - **VS Code.** Several open viewers no longer mix up their requests, files or status bar. A start-up failure shows a message in place of a blank panel.
 - **Web app.** It starts when the browser blocks its storage; clearing stored layers while one is being read no longer hangs.
+- **An optional engine extension that cannot be loaded** no longer stops every file from opening; only what needs it is not offered.
 - **Cancel opening** answers within about two seconds also while the engine is still starting.
 
 ## [1.3.3] - 2026-12-09
