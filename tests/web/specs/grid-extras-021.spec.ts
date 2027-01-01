@@ -2,7 +2,7 @@
 // neighbors), in the real engine. The SQL is the app's own (grid/binSql.ts) over temp tables instead of `layer`.
 import { test, expect, type Page } from '@playwright/test'
 import { binQuerySql, binSkippedSql, type BinSpec } from '../../../packages/core/src/grid/binSql'
-import { choose, editor, fixture, openFile, openQueryPanel, writeParcels } from './helpers'
+import { choose, editor, fixture, openFile, openQueryPanel, writeParcels, needsA5 } from './helpers'
 
 type Row = Record<string, unknown>
 const num = (v: unknown): number => Number(v)
@@ -29,6 +29,7 @@ const idAt = (system: 'h3' | 'a5', x: string, y: string, res: number): string =>
 
 test.describe('covering (spec 021)', () => {
   test('a polygon is in every cell it touches, for H3 and A5, and the cells together cover it', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     const run = await openEngine(page)
     await run(`CREATE OR REPLACE TEMP TABLE shapes AS SELECT ST_GeomFromText('${BOX}') AS geom, 1.0 AS v`)
@@ -59,6 +60,7 @@ test.describe('covering (spec 021)', () => {
   })
 
   test('a polygon smaller than a cell still gets one, and a cell two polygons touch counts both', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     const run = await openEngine(page)
     await run(
@@ -79,6 +81,7 @@ test.describe('covering (spec 021)', () => {
   })
 
   test('a line is in the cells along it, with no gap, and multi-part shapes are covered part by part', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     const run = await openEngine(page)
     await run(
@@ -215,6 +218,7 @@ test.describe('the dialog (spec 021)', () => {
   })
 
   test('"Every cell touched" writes the cover query and draws more cells than the centers give', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     await openFile(page, writeParcels(300, 'parcels-cover.geojson'))
     await openQueryPanel(page)
@@ -234,6 +238,7 @@ test.describe('the dialog (spec 021)', () => {
   })
 
   test('smoothing is a switch and a number of rings: any whole number up to 9, with arrows; H3 only, and not for a median', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     await openFile(page, fixture('crashes.geojson'))
     await openQueryPanel(page)

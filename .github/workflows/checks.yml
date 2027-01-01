@@ -53,10 +53,10 @@ jobs:
       - run: npm ci
       # The pinned, hash-checked engine files the tests serve from the app's own origin.
       - name: Engine files
+        # A core file that is no longer the pinned one fails here. A community extension is left out with a warning.
         run: |
           node scripts/engine-assets.mjs --mirror
-          # The script records the hashes it finds. A difference means a pinned file changed on its server: the app refuses it.
-          git diff --quiet packages/core/src/engineAssets.json || { echo "::warning::A pinned engine file changed upstream"; git diff packages/core/src/engineAssets.json; git checkout packages/core/src/engineAssets.json; }
+          git diff --exit-code packages/core/src/engineAssets.json
       - name: Build
         run: npm run build --workspace=apps/web
         env:

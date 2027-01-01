@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **An optional engine extension that cannot be loaded** no longer stops every file from opening; only what needs it is not offered.
 - **Cancel opening** answers within about two seconds also while the engine is still starting.
 
+### Known issue
+
+- **The A5 grid is not available on a new installation.** DuckDB's extension server replaced the A5 file this version uses with one that does not work with its engine, so it is refused. Bin into cells offers H3 and says so. An installation that already has the original file keeps A5.
+
 ## [1.3.3] - 2026-12-09
 
 ### Changed
