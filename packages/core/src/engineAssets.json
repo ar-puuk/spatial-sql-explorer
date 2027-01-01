@@ -52,11 +52,6 @@
         "url": "https://community-extensions.duckdb.org/v2.0.1/wasm_eh/h3.duckdb_extension.wasm",
         "sha256": "26abc11eae4e7d02acc6c754b9513d5fd31f0a484794056e1ed8aefe2af98ed0",
         "bytes": 235486
-      },
-      "a5": {
-        "url": "https://duckdb-extensions.query.farm/v2.0.1/wasm_eh/a5.duckdb_extension.wasm",
-        "sha256": "f7e8cc4f70769abf32927d2bf22c78bd13f7be51c991c0a792ad85ecb8b1b5dd",
-        "bytes": 1073772
       }
     }
   },

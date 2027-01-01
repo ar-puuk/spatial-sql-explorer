@@ -4,8 +4,7 @@
 //   - DuckDB-WASM's worker and wasm, from jsDelivr (byte-identical to npm:
 //     hashed from node_modules);
 //   - the spatial, parquet, json, excel, sqlite_scanner and fts extensions, from extensions.duckdb.org, and
-//     the h3 community extension (spec 017), from community-extensions.duckdb.org, and a5 from its publisher's
-//     own repository, duckdb-extensions.query.farm
+//     the h3 community extension (spec 017), from community-extensions.duckdb.org
 //     (not on npm: downloaded once, hashed, and cached for the test mirror);
 //   - sql.js's wasm (the GeoPackage writer), from jsDelivr;
 //   - gdal3.js (GDAL in WebAssembly, LGPL), which reads File Geodatabases (spec 013): its browser and Node entry
@@ -30,7 +29,7 @@ const DUCKDB_VERSION = 'v2.0.1'
 const PLATFORM = 'wasm_eh'
 const OFFICIAL = 'https://extensions.duckdb.org'
 const COMMUNITY = 'https://community-extensions.duckdb.org'
-/** A5's publisher distributes it for DuckDB 2 from its own repository, signed with its own key (user decision 2027-01-01): this one pinned file. */
+/** Where A5 for DuckDB 2 is published. Not used: its file is built with other exceptions than DuckDB-WASM (branch feat/a5-query-farm). */
 const QUERY_FARM = 'https://duckdb-extensions.query.farm'
 /** [name, host]: community extensions are a different host with a different signing key (spec 017). */
 const EXTENSION_HOSTS = [
@@ -41,7 +40,6 @@ const EXTENSION_HOSTS = [
   ['sqlite_scanner', OFFICIAL],
   ['fts', OFFICIAL],
   ['h3', COMMUNITY],
-  ['a5', QUERY_FARM],
 ]
 const EXTENSIONS = EXTENSION_HOSTS.map(([name]) => name)
 const hostOf = (name) => EXTENSION_HOSTS.find(([n]) => n === name)[1]

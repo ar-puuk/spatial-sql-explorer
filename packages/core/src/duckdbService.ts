@@ -124,8 +124,8 @@ ${workerScriptText}
   // read with Range requests. With the defaults, DuckDB-WASM silently
   // downloaded a whole 762 MB file instead; this makes a server without
   // range support fail loudly rather than fall back to a full read.
-  // The home directory is in memory: by default it is the browser's private storage, where an extension repository's
-  // definition cannot be written from SQL, and the engine has nothing to keep between sessions.
+  // The home directory is in memory (by default the browser's private storage): the engine has nothing to keep between
+  // sessions.
   await db.open({ homeDirectory: 'js_buffer://home', filesystem: { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false } })
   return { db, serveVerified: (url, blobUrl) => worker.postMessage({ __verifiedExtension: { url, blobUrl } }) }
 }
@@ -134,7 +134,6 @@ ${workerScriptText}
  * Loads the extensions the app needs (spatial, parquet, json, and since spec 017 fts, h3 and a5), each downloaded
  * from its pinned URL and checked against its recorded SHA-256 (spec 008
  * research §15). Shells' CSP `connect-src` must allow extensions.duckdb.org, community-extensions.duckdb.org
- * and duckdb-extensions.query.farm
  * (and `blob:`, which the worker reads the verified bytes from).
  */
 export async function loadSpatialExtension(conn: duckdb.AsyncDuckDBConnection, downloads: ExtensionDownloads, serveVerified: ServeVerified): Promise<void> {
@@ -144,16 +143,6 @@ export async function loadSpatialExtension(conn: duckdb.AsyncDuckDBConnection, d
 /** Tells the engine's worker to answer a request for `url` with the verified bytes at `blobUrl`. */
 type ServeVerified = (url: string, blobUrl: string) => void
 const COMMUNITY_HOST = 'https://community-extensions.duckdb.org/'
-/**
- * A5's publisher, Query.Farm, distributes it for DuckDB 2 from its own repository, signed with its own key (user decision
- * 2027-01-01: trusted for the one file pinned in engineAssets.json). The key is pinned here too, so the engine never asks
- * the repository for one.
- */
-const QUERY_FARM = {
-  name: 'query_farm',
-  host: 'https://duckdb-extensions.query.farm',
-  publicKey: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwDrhV7fERQExCTYqwcpyAGEVUeWZFGuC0x4+oZquZvd0u0Y+1jNedBSAk3j8zAiwDLpab3qpB8+XHXA4Xe/MJSOop97G1u5zlwUHz3N1upkl7mRbLF9fwzc+aPTprpnI9EoQAdHXrMWRFEGeStTR/GFsc2E2uwN47KkQuU8ZVQIFrQfo8XZjam/PW4lWFkBDCeEfmBOXmx58u9/xzOMHQElJua3gbyfXqm+BDQmQ6tmo+CU0B+l19Yt9aJx5rlDT7h4ymBdx6bczEx8dOfLswI+g9G+igjdCNmNimfvajJF39soN6s+t8Q7Ai/zV7In2F0hiP+JY9yZ76DmW79mKRwIDAQAB',
-}
 
 type ExtensionDownloads = Array<[ExtensionName, Promise<ArrayBuffer>]>
 
@@ -208,18 +197,12 @@ async function loadExtensions(conn: duckdb.AsyncDuckDBConnection, downloads: Ext
     }
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/wasm' }))
     try {
-      const fromQueryFarm = files[name].url.startsWith(`${QUERY_FARM.host}/`)
-      if (fromQueryFarm) {
-        await conn.query("SET allow_extension_repositories = 'allowed'")
-        await conn.query(`CREATE OR REPLACE EXTENSION REPOSITORY ${QUERY_FARM.name} WITH PREFIX '${QUERY_FARM.host}' USING PUBLIC KEY '${QUERY_FARM.publicKey}'`)
-      }
-      if (fromQueryFarm || files[name].url.startsWith(COMMUNITY_HOST)) {
+      if (files[name].url.startsWith(COMMUNITY_HOST)) {
         // DuckDB 2 accepts a third-party signature only for an extension loaded by its repository's name. The engine then asks
         // for the address itself: the worker answers with the verified bytes (and refuses any other extension download).
         serveVerified(files[name].url, url)
-        const repository = fromQueryFarm ? QUERY_FARM.name : 'community'
-        await conn.query(`INSTALL ${name} FROM ${repository}`)
-        await conn.query(`LOAD ${name} FROM ${repository}`)
+        await conn.query(`INSTALL ${name} FROM community`)
+        await conn.query(`LOAD ${name} FROM community`)
         continue
       }
       await conn.query(`LOAD '${url}#/${name}.duckdb_extension.wasm'`)
