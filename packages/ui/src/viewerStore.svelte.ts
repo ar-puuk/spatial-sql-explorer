@@ -2018,7 +2018,31 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
   let openPhase = $state<OpenPhase | null>(null)
   let openStartedAt = $state<number | null>(null)
   let openFacts = $state<DatasetFacts | null>(null)
-  let openCancelled = false
+  /**
+   * One open of a file. They share the engine and its `layer` view, so there is one at a time: a newer open cancels the
+   * one before it and waits until that has ended, and an overtaken open changes nothing on screen any more.
+   */
+  interface FileOpen {
+    /** By the person, or because a newer open took over. */
+    cancelled: boolean
+    interrupt: (() => Promise<void>) | null
+  }
+  let currentOpen: FileOpen | null = null
+  /** Settles when the last open to use the engine has ended (never rejects). */
+  let lastOpenEnded: Promise<void> = Promise.resolve()
+  function startOpen(): FileOpen {
+    const previous = currentOpen
+    if (previous) {
+      previous.cancelled = true
+      void previous.interrupt?.().catch(() => {})
+      // A question it was asking has no one to answer it now.
+      answerWholeRead(false)
+      answerDataset(null)
+      answerCrs(undefined)
+    }
+    currentOpen = { cancelled: false, interrupt: null }
+    return currentOpen
+  }
   let openNote = $state<string | null>(null)
   let datasetPrompt = $state<{ datasets: Array<{ name: string; size: number }>; resolve: (name: string | null) => void } | null>(null)
   function answerDataset(name: string | null): void {
@@ -2043,7 +2067,6 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       if (saved === 'codes' || saved === 'descriptions') domainDisplay = saved
     })
     .catch(() => {})
-  let openInterrupt: (() => Promise<void>) | null = null
   let wholeReadPrompt = $state<{ sizeBytes: number; format: string; resolve: (open: boolean) => void } | null>(null)
 
   function answerWholeRead(open: boolean): void {
@@ -2136,29 +2159,38 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
    * Spec 026: opens a GeoTIFF or COG as the open layer. Prepare first (the engine, the header, statistics), then replace
    * the previous layer; a failure shows its message and leaves the previous layer (and its session) as they were.
    */
-  async function loadRaster(ref: OpenedFileRef): Promise<void> {
+  async function loadRaster(open: FileOpen, ref: OpenedFileRef): Promise<void> {
     const abort = new AbortController()
-    openInterrupt = async () => abort.abort()
+    open.interrupt = async () => abort.abort()
     openStartedAt = performance.now()
     openPhase = 'converting'
     openNote = 'Opening the raster…'
     let opened: OpenedRaster
-    try {
-      const source = await hostAdapter.getFileSource(ref, { rangeOnly: true })
-      opened = await openRaster(source, duckdbAssets, {
+    const opening = hostAdapter.getFileSource(ref, { rangeOnly: true }).then((source) =>
+      openRaster(source, duckdbAssets, {
         signal: abort.signal,
         onPhase: (phase) => {
+          if (open.cancelled) return
           if (phase !== 'converting') openNote = phase === 'engine' ? rasterEngineNote() : 'Reading the raster…'
         },
         onNote: (text) => {
-          openNote = text
+          if (!open.cancelled) openNote = text
         },
       })
+    )
+    try {
+      // A conversion can't be stopped: when cancelled, go on without it and close what it gives.
+      opened = await Promise.race([opening, new Promise<never>((_, reject) => abort.signal.addEventListener('abort', () => reject(new QueryCancelledError())))])
     } catch (err) {
-      openInterrupt = null
+      void opening.then(
+        (late) => late.handle.dispose(),
+        () => {}
+      )
+      if (open !== currentOpen) return
+      open.interrupt = null
       openStartedAt = null
       openNote = null
-      if (openCancelled || abort.signal.aborted) {
+      if (open.cancelled) {
         openPhase = 'cancelled'
         // Nothing was replaced: whatever was open stays.
         session.loadState = session.layer ? 'ready' : 'idle'
@@ -2169,7 +2201,11 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       session.loadError = { message: err instanceof Error ? err.message : String(err) }
       return
     }
-    openInterrupt = null
+    if (open !== currentOpen) {
+      opened.handle.dispose()
+      return
+    }
+    open.interrupt = null
     const previousSession = closeCurrentLayer()
     // Measure works on a raster; Draw and Select by shape need rows, and their buttons are not there to switch them off.
     if (drawTool && drawTool.purpose !== 'measure') drawTool = null
@@ -2198,12 +2234,12 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
   }
 
   async function load(options: { ref?: OpenedFileRef; layer?: string } = {}): Promise<void> {
+    const open = startOpen()
     const keptStyle = options.layer !== undefined ? (layerStyles.get(options.layer) ?? { style: { ...DEFAULT_LAYER_STYLE }, styleSource: null, styleDirty: false }) : null
     if (options.layer === undefined) layerStyles.clear()
     session.loadState = 'loading'
     session.loadError = null
     session.selectedFeatureId = null
-    openCancelled = false
     openFacts = null
     outsideFeature = null
     detailFeature = null
@@ -2214,12 +2250,51 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
     openStartedAt = null
     openNote = null
     columnDomains = {}
+    let ref: OpenedFileRef
     try {
-      const ref = options.ref ?? (await hostAdapter.openFiles())[0]
+      // Asked for at once, before waiting for the open before this one: the web shell hands its files to whoever is asking.
+      ref = options.ref ?? (await hostAdapter.openFiles())[0]
+    } catch (err) {
+      openEnded(open, err)
+      return
+    }
+    if (open !== currentOpen) return
+    const ended = lastOpenEnded.then(() => openRef(open, ref, options, keptStyle))
+    lastOpenEnded = ended.catch(() => {})
+    await ended
+  }
+
+  /** An open that didn't finish: cancelled (back to the empty state) or failed (its message). Nothing when a newer one took over. */
+  function openEnded(open: FileOpen, err: unknown): void {
+    if (open !== currentOpen) return
+    open.interrupt = null
+    openStartedAt = null
+    setLayer(null)
+    if (err instanceof QueryCancelledError || open.cancelled) {
+      // FR-002: back to the empty state, no error (the previous file was
+      // already closed: one `layer` per engine).
+      openPhase = 'cancelled'
+      openFacts = null
+      session.loadState = 'idle'
+      hostAdapter.setStatus({})
+      return
+    }
+    openPhase = 'failed'
+    session.loadState = 'error'
+    session.loadError = { message: err instanceof Error ? err.message : String(err) }
+  }
+
+  /** The part of an open that replaces the layer and uses the engine; run one at a time (see FileOpen). */
+  async function openRef(open: FileOpen, ref: OpenedFileRef, options: { layer?: string }, keptStyle: { style: LayerStyle; styleSource: string | null; styleDirty: boolean } | null): Promise<void> {
+    if (open !== currentOpen) return
+    try {
+      if (open.cancelled) throw new QueryCancelledError()
+      // The open before this one may have finished while this one waited for it.
+      session.loadState = 'loading'
       // Spec 026: a raster is prepared (engine, header, statistics) BEFORE the previous layer goes, so a raster that
       // cannot be opened leaves what was on the map. Only a whole-file open (not a layer switch) can be a raster.
       if (options.layer === undefined && isRasterName(ref.displayName)) {
-        await loadRaster(ref)
+        await loadRaster(open, ref)
         return
       }
       // The previous file leaves the screen at once: its table, map and
@@ -2245,6 +2320,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       if (formatFromFileName(ref.displayName) === 'pmtiles') {
         // US5: the map reads the archive itself; the engine isn't involved.
         const { layer, archive } = await openTilesArchive(ref, hostAdapter)
+        if (open.cancelled) throw new QueryCancelledError()
         openPhase = null
         openStartedAt = null
         resetQueryState()
@@ -2262,12 +2338,14 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
         { hostAdapter, duckdbAssets },
         {
           onPhase: (phase, detail) => {
-            if (!openCancelled) openPhase = phase
+            if (open.cancelled) return
+            openPhase = phase
             if (phase === 'converting') openNote = detail?.note ?? openNote
             else openNote = null
             if (detail?.sizeBytes !== undefined) openedSize = detail.sizeBytes
           },
           onFacts: (facts) => {
+            if (open.cancelled) return
             openFacts = facts
             // File-level metadata (FR-006) before the first view (FR-001).
             hostAdapter.setStatus({ crs: facts.crs.label, featureCount: facts.rows - (facts.invalid ?? 0), countLabel: facts.invalid === null ? 'rows' : 'features' })
@@ -2282,13 +2360,17 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
             return answer
           },
           onCancelHandle: (interrupt) => {
-            openInterrupt = interrupt
+            open.interrupt = interrupt
           },
-          isCancelled: () => openCancelled,
+          isCancelled: () => open.cancelled,
         },
         { layer: options.layer }
       )
-      openInterrupt = null
+      if (open !== currentOpen) {
+        await opened.session.dispose().catch(() => {})
+        return
+      }
+      open.interrupt = null
       openPhase = null
       openStartedAt = null
       openNote = null
@@ -2324,21 +2406,7 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
       // File-level metadata (FR-006): the whole file, not the displayed result.
       hostAdapter.setStatus({ crs: layer.sourceCrs.label, featureCount: layer.source.features, countLabel: layer.facts?.invalid === null ? 'rows' : 'features' })
     } catch (err) {
-      openInterrupt = null
-      openStartedAt = null
-      setLayer(null)
-      if (err instanceof QueryCancelledError || openCancelled) {
-        // FR-002: back to the empty state, no error (the previous file was
-        // already closed: one `layer` per engine).
-        openPhase = 'cancelled'
-        openFacts = null
-        session.loadState = 'idle'
-        hostAdapter.setStatus({})
-        return
-      }
-      openPhase = 'failed'
-      session.loadState = 'error'
-      session.loadError = { message: err instanceof Error ? err.message : String(err) }
+      openEnded(open, err)
     }
   }
 
@@ -2354,9 +2422,9 @@ export function createViewerStore(hostAdapter: HostAdapter, duckdbAssets: DuckDb
   }
 
   async function cancelOpen(): Promise<void> {
-    if (session.loadState !== 'loading') return
-    openCancelled = true
-    await openInterrupt?.().catch(() => {})
+    if (session.loadState !== 'loading' || !currentOpen) return
+    currentOpen.cancelled = true
+    await currentOpen.interrupt?.().catch(() => {})
   }
 
   /** The style a file opens with: its sidecar, else the one its format brings (a GTFS feed's), else the plain default. */

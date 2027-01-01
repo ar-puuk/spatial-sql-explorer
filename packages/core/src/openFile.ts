@@ -415,6 +415,7 @@ async function openFileOnce(ref: OpenedFileRef, deps: OpenFileDeps, hooks: OpenH
   // FlatGeobuf is ~1,500x faster from memory (research §4).
   if (mode.mode === 'whole' && source.kind !== 'bytes' && (format === 'flatgeobuf' || source.size <= (testOverrides().wholeBytes ?? MATERIALIZE_MAX_BYTES))) {
     source = await refetchWhole()
+    checkCancelled()
   }
 
   const styleSidecar = source.styleSidecar

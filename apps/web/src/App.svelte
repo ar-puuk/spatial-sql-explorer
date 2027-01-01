@@ -269,6 +269,9 @@
   let fileName = $state<string | null>(null)
   let input: HTMLInputElement
 
+  /** The latest pick or drop: the files of an earlier one that are still being looked at are not opened any more. */
+  let latestPick = 0
+
   function handleFiles(fileList: FileList | File[]): void {
     const files = Array.from(fileList)
     isSample = files.length === 1 && files[0] === sampleFile
@@ -282,13 +285,17 @@
     // resolves — a real bug caught via Playwright testing, not a platform
     // issue (see tasks.md T029/T030's notes).
     void store.load()
+    const pick = ++latestPick
     // Spec 024: a GTFS feed picked as a folder, or as its loose text files, is one zip from here on.
     void gtfsFeedFile(files).then(
       (feed) => {
+        if (pick !== latestPick) return
         if (feed) fileName = feed.name
         provideFiles(feed ? [feed] : files)
       },
-      () => provideFiles(files)
+      () => {
+        if (pick === latestPick) provideFiles(files)
+      }
     )
     fileName = files.find((f) => /^[^/]+\.gdb\//i.test(f.webkitRelativePath))?.webkitRelativePath.split('/')[0] ?? files.find((f) => !/\.(shx|dbf|prj|cpg|qml|sld|tfw|wld|ovr)$/i.test(f.name) && !/\.aux\.xml$/i.test(f.name))?.name ?? files[0].name
   }

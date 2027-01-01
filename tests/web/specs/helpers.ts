@@ -10,7 +10,7 @@ export const FIXTURES = path.resolve(__dirname, '../../vscode-ext/fixtures')
 export const fixture = (name: string): string => path.join(FIXTURES, name)
 
 /** Opens a file in the web app and waits until its data is drawn. Basemap requests get a stub style (no network). */
-export async function openFile(page: Page, file: string, search = ''): Promise<void> {
+export async function openFile(page: Page, file: string | string[], search = ''): Promise<void> {
   await page.route('https://tiles.openfreemap.org/styles/**', (route) =>
     route.fulfill({ json: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#ddd' } }] } })
   )

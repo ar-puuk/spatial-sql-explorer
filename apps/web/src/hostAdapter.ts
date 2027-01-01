@@ -243,6 +243,8 @@ export function createWebHostAdapter(): HostAdapter {
       // Resolves once the user picks/drops a file via App.svelte's UI
       // (provideFiles) — this is the web shell's equivalent of the VS Code
       // webview waiting for the extension host's file-transfer messages.
+      // An open still waiting for its files was overtaken by this one: it gets none.
+      pendingOpenFilesResolve?.([])
       return new Promise((resolve) => {
         pendingOpenFilesResolve = resolve
       })
