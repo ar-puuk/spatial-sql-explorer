@@ -25,6 +25,9 @@ export interface Token {
 const isWordStart = (c: string): boolean => /[A-Za-z_\u0080-￿]/.test(c)
 const isWordPart = (c: string): boolean => /[A-Za-z0-9_$\u0080-￿]/.test(c)
 
+/** `$$` or `$tag$`, as the engine reads it: a tag of any length, non-ASCII letters included. */
+const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/y
+
 /**
  * Returns the end offset (exclusive) of a string, quoted identifier or
  * comment starting at `i`, or -1 if none starts there. Unterminated
@@ -34,8 +37,10 @@ function skipOpaque(src: string, i: number): { end: number; kind: 'comment' | 's
   const c = src[i]
   const next = src[i + 1]
   if (c === '-' && next === '-') {
-    const nl = src.indexOf('\n', i + 2)
-    return { end: nl === -1 ? src.length : nl, kind: 'comment' }
+    // The engine ends a line comment at a lone carriage return too: reading on would hide what follows it.
+    let j = i + 2
+    while (j < src.length && src[j] !== '\n' && src[j] !== '\r') j++
+    return { end: j, kind: 'comment' }
   }
   if (c === '/' && next === '*') {
     // DuckDB allows nested block comments.
@@ -74,7 +79,8 @@ function skipOpaque(src: string, i: number): { end: number; kind: 'comment' | 's
   }
   if (c === '$') {
     // $tag$ … $tag$ or $$ … $$ (not $1 parameters).
-    const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i, i + 64))
+    DOLLAR_TAG.lastIndex = i
+    const m = DOLLAR_TAG.exec(src)
     if (m) {
       const tag = m[0]
       const close = src.indexOf(tag, i + tag.length)

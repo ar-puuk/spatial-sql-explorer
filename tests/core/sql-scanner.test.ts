@@ -25,6 +25,16 @@ describe('splitStatements', () => {
     expect(out[4]).toBe('SELECT /* outer /* inner ; */ still ; comment */ 2')
   })
 
+  it('ends a line comment at a lone carriage return, as the engine does', () => {
+    expect(texts('SELECT 1 --\r; UPDATE t SET a = 0')).toEqual(['SELECT 1 --', 'UPDATE t SET a = 0'])
+    expect(texts('SELECT 1 -- a;b\r\n + 1')).toHaveLength(1)
+  })
+
+  it('reads a dollar quote with a non-ASCII or a long tag', () => {
+    const long = `$${'a'.repeat(70)}$`
+    for (const tag of ['$é$', long]) expect(texts(`SELECT ${tag} ' ${tag}; UPDATE t SET a = 0; -- '`)).toHaveLength(2)
+  })
+
   it('drops statements that are only whitespace or comments', () => {
     expect(texts('  ;; -- nothing\n; /* nope */ ; SELECT 1;')).toEqual(['SELECT 1'])
   })

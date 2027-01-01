@@ -1250,8 +1250,16 @@ export class QuerySession {
     if (known !== undefined) return known
     const why = await this.exclusive(async (isCancelled) => {
       try {
-        const row = await singleRow<{ column_type: string }>(this.conn, expressionTypeSql(relation, expression), isCancelled)
-        const type = String(row.column_type ?? '')
+        // Prepared, not sent: a style can come from a file, and the engine prepares one statement only, so text that
+        // closes ours and starts another is refused before anything runs.
+        const described = await this.conn.prepare(expressionTypeSql(relation, expression))
+        let type: string
+        try {
+          type = String((await described.query()).get(0)?.toJSON().column_type ?? '')
+        } finally {
+          await described.close()
+        }
+        if (isCancelled()) throw new QueryCancelledError()
         if (purpose === 'condition' && !/^BOOL/i.test(type)) return `This gives ${type.toLowerCase() || 'a value'}, not true or false. Compare it, like pop > 1000.`
         if (purpose === 'value' && !isNumericType(type)) return `This gives ${type.toLowerCase() || 'a value'}, not a number.`
         return null

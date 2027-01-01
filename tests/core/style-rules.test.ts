@@ -66,6 +66,7 @@ describe('checkExpression', () => {
     expect(checkExpression('ATTACH something')).not.toBeNull()
     expect(checkExpression('(a > 1')).toBe('A parenthesis is not closed.')
     expect(checkExpression('a > 1)')).toBe('A closing parenthesis has no opening one.')
+    expect(checkExpression('true --\r) AS v FROM layer; UPDATE __se_source SET aadt = 0; --')).not.toBeNull()
     expect(checkExpression('  ')).toMatch(/Write a condition/)
     expect(checkExpression('', 'value')).toMatch(/Write an expression/)
   })
