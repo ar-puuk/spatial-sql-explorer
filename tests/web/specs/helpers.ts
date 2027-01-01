@@ -93,6 +93,15 @@ export function writePoints(count: number): string {
 }
 
 /** 100 points with value = i² (spec 003 graduated parity fixture; the VS Code suite writes the same file). */
+/** The 180 countries with the first one's geometry taken away. */
+export function writeWithoutOneGeometry(): string {
+  const data = JSON.parse(fs.readFileSync(fixture('world-boundaries.geojson'), 'utf8')) as { features: Array<{ geometry: unknown }> }
+  data.features[0].geometry = null
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'se-empty-')), 'countries.geojson')
+  fs.writeFileSync(file, JSON.stringify(data))
+  return file
+}
+
 export function writeSquares(): string {
   const features = Array.from({ length: 100 }, (_, i) => `{"type":"Feature","properties":{"value":${i * i}},"geometry":{"type":"Point","coordinates":[${(-112 + i * 0.01).toFixed(2)},40.5]}}`)
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'se-sq-')), 'squares.geojson')

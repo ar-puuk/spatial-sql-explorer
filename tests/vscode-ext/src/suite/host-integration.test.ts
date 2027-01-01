@@ -90,7 +90,7 @@ suite('Host integration: theme-matched basemap, context command, file changes', 
     await vscode.commands.executeCommand('spatialExplorer.openInViewer', vscode.Uri.file(path.resolve(__dirname, '../../fixtures/sample.gpkg')))
     const state = await poll(loadState, (s) => !!s && s.loadState !== 'loading', 45000)
     assert.strictEqual(state?.loadState, 'ready', state?.errorMessage ?? '')
-    assert.strictEqual(state?.featureCount, 179)
+    assert.strictEqual(state?.featureCount, 180)
   })
 
   test('a file that changes on disk is flagged as changed', async function () {

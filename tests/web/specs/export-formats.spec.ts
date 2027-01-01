@@ -6,7 +6,7 @@ import { unzipSync, strFromU8 } from 'fflate'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { exportDialog, exportVia, fixture, openFile, writeParcels } from './helpers'
+import { exportDialog, exportVia, fixture, openFile, writeParcels, writeWithoutOneGeometry } from './helpers'
 
 type Inspected = { rows: number; types: string[]; crs: string | null; columns: string[] }
 const inspect = (page: Page, files: Array<{ name: string; bytes: Uint8Array | Buffer }>): Promise<Inspected> =>
@@ -191,11 +191,11 @@ test('an Excel workbook with lon/lat columns opens as points', async ({ page }) 
 })
 
 // Spec 010: GDAL's FlatGeobuf writer refuses a row without geometry when it builds a spatial
-// index; such a result is written without one (world-boundaries has one invalid geometry).
+// index; such a result is written without one.
 // DuckDB's own FlatGeobuf reader can't read such a file back (QGIS can: research.md), so
 // the test checks the export and that a FlatGeobuf came out.
 test('FlatGeobuf with a row that has no valid geometry: all rows written', async ({ page }) => {
-  await openFile(page, fixture('world-boundaries.geojson'), '?e2e=1')
+  await openFile(page, writeWithoutOneGeometry(), '?e2e=1')
   const { bytes } = await exportVia(page, { format: 'FlatGeobuf' })
   await expect(exportDialog(page)).toContainText('1 row has no valid geometry')
   expect([...bytes.subarray(0, 4)]).toEqual([0x66, 0x67, 0x62, 0x03])

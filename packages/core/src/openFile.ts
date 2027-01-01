@@ -333,7 +333,8 @@ export async function openFile(ref: OpenedFileRef, deps: OpenFileDeps, hooks: Op
         void interrupt().catch(() => {})
         const stopped = await Promise.race([settled, new Promise<boolean>((r) => setTimeout(() => r(false), CANCEL_GRACE_MS))])
         if (stopped) return
-        await resetDuckDb()
+        // Not awaited: an engine that is still starting ends once it is up; the next open starts its own.
+        void resetDuckDb()
         abort(new QueryCancelledError())
       }),
   }, options)

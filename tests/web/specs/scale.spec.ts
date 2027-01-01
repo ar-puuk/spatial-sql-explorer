@@ -135,6 +135,9 @@ test('SC-005: Cancel ends any open within 3 s (GeoParquet, FlatGeobuf, 325 MB Ge
       .then(() => true)
       .catch(() => false)
     if (!offered) {
+      // Fine only when the file opened before a Cancel was needed; the GeoJSON takes far longer than that.
+      expect(label, 'Cancel was never offered').not.toBe('GeoJSON')
+      await expect(statusBar(page), `${label}: no Cancel, and not open either`).toContainText('features', { timeout: 1000 })
       out[label] = -1
       continue
     }

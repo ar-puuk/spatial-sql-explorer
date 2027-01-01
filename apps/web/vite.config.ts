@@ -1,14 +1,25 @@
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { noBundledWasm } from '../../scripts/viteNoBundledWasm.mjs'
 import { bootBudget } from '../../scripts/viteBootBudget.mjs'
+
+/** `vite preview` compresses .wasm on every request: seconds of work per test for the engine's test mirror, which is served as it is. */
+const mirrorAsIs: Plugin = {
+  name: 'spatial-explorer:engine-mirror-as-is',
+  configurePreviewServer(server) {
+    server.middlewares.use((req, _res, next) => {
+      if (req.url?.includes('/engine-mirror/')) delete req.headers['accept-encoding']
+      next()
+    })
+  },
+}
 
 export default defineConfig({
   // GitHub Pages serves the app under /<repo>/ (the deploy workflow sets
   // BASE_PATH); local dev, preview and tests use the root.
   base: process.env.BASE_PATH || '/',
-  plugins: [svelte(), noBundledWasm(), bootBudget('web')],
+  plugins: [svelte(), noBundledWasm(), bootBudget('web'), mirrorAsIs],
 
   // jsPDF's optional HTML and SVG converters are not used (see packages/ui/src/print/emptyModule.ts).
   resolve: {

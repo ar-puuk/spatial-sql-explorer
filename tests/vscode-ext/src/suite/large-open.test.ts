@@ -80,7 +80,7 @@ suite('Spec 007 US1: large files open in VS Code', () => {
       assert.strictEqual(((await vscode.commands.executeCommand('spatialExplorer._getSourceStats')) as SourceStats).chunksSent, true)
     } finally {
       await vscode.commands.executeCommand('spatialExplorer._forceBytesFallback', false)
-      fs.rmSync(path.dirname(file), { recursive: true, force: true })
+      fs.rmSync(path.dirname(file), { recursive: true, force: true, maxRetries: 20, retryDelay: 200 })
     }
   })
 

@@ -88,8 +88,9 @@ test('the globe sits in a night sky; the flat map does not', async ({ page }) =>
         if (!ctx || !c.width) return null
         const corner = ctx.getImageData(1, 1, 1, 1).data
         const all = ctx.getImageData(0, 0, c.width, c.height).data
+        // Brighter than the glow round the globe (about 90). How many there are follows the size of the map.
         let bright = 0
-        for (let i = 0; i < all.length; i += 4) if (all[i] > 200 && all[i + 1] > 200 && all[i + 2] > 200) bright++
+        for (let i = 0; i < all.length; i += 4) if (all[i] > 140 && all[i + 1] > 140 && all[i + 2] > 140) bright++
         return { dark: corner[0] < 40 && corner[1] < 50 && corner[2] < 80, stars: bright > 20 }
       })
     )

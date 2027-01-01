@@ -1,0 +1,74 @@
+name: Checks
+
+# Every pull request: lint, types, core tests, both builds, and the browser tests in three parallel parts.
+# The timing tests (the "performance" project) and the extension tests are run locally before a release:
+# shared runners are too uneven for the first, and the second need a VS Code window.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  code:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - name: Types
+        run: |
+          npm run typecheck:core
+          npm run typecheck:ui
+          npm run typecheck --workspace=apps/web
+          npm run typecheck --workspace=apps/vscode-ext
+      - run: npm run test:core
+      - name: Builds
+        run: |
+          npm run build --workspace=apps/web
+          npm run build --workspace=apps/vscode-ext
+
+  browser:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # The pinned, hash-checked engine files the tests serve from the app's own origin.
+      - name: Engine files
+        run: |
+          node scripts/engine-assets.mjs --mirror
+          # The script records the hashes it finds. A difference means a pinned file changed on its server: the app refuses it.
+          git diff --quiet packages/core/src/engineAssets.json || { echo "::warning::A pinned engine file changed upstream"; git diff packages/core/src/engineAssets.json; git checkout packages/core/src/engineAssets.json; }
+      - name: Build
+        run: npm run build --workspace=apps/web
+        env:
+          ENGINE_MIRROR: '1'
+          VITE_ENGINE_MIRROR: /engine-mirror
+      - run: npx playwright install --with-deps chromium
+      # A test that passes only on its second try is reported as flaky.
+      - name: Browser tests
+        working-directory: tests/web
+        run: npx playwright test --project=chromium --workers=2 --retries=1 --shard=${{ matrix.part }}/3
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-results-${{ matrix.part }}
+          path: tests/web/test-results

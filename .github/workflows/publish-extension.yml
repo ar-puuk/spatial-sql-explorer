@@ -32,15 +32,17 @@ on:
         type: boolean
         default: false
 
+# A newer push replaces a packaging run. A manual run has a group of its own and is never cancelled: it may be publishing.
 concurrency:
-  group: vscode-ext-package
-  cancel-in-progress: true
+  group: vscode-ext-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+permissions:
+  contents: read
 
 jobs:
   package:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
 
     steps:
       - name: Checkout
@@ -65,7 +67,7 @@ jobs:
         working-directory: apps/vscode-ext
         run: |
           npm run build
-          npx --yes @vscode/vsce package --no-dependencies ${{ inputs.prerelease && '--pre-release' || '' }} --out spatial-explorer.vsix
+          npx --no-install vsce package --no-dependencies ${{ inputs.prerelease && '--pre-release' || '' }} --out spatial-explorer.vsix
 
       - name: Upload .vsix artifact
         uses: actions/upload-artifact@v4
@@ -73,20 +75,48 @@ jobs:
           name: spatial-explorer-vsix
           path: apps/vscode-ext/spatial-explorer.vsix
 
-      # Only on a manual run with publish ticked.
+  # Only on a manual run with publish ticked. The only job that sees the store tokens and can write to the repository.
+  # vsce and ovsx are the versions in package-lock.json, never the newest release of the day.
+  publish:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download the .vsix
+        uses: actions/download-artifact@v4
+        with:
+          name: spatial-explorer-vsix
+          path: apps/vscode-ext
+
       - name: Publish to the VS Code Marketplace
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
         working-directory: apps/vscode-ext
-        run: npx --yes @vscode/vsce publish --no-dependencies --packagePath spatial-explorer.vsix -p "${{ secrets.VSCE_PAT }}"
+        run: npx --no-install vsce publish --packagePath spatial-explorer.vsix
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
       - name: Publish to Open VSX
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
         working-directory: apps/vscode-ext
-        run: npx --yes ovsx publish spatial-explorer.vsix ${{ inputs.prerelease && '--pre-release' || '' }} -p "${{ secrets.OVSX_PAT }}"
+        run: npx --no-install ovsx publish spatial-explorer.vsix ${{ inputs.prerelease && '--pre-release' || '' }}
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
       # The tag vX.Y.Z must already be pushed. Skipped when the release exists.
       - name: Create the GitHub Release
-        if: github.event_name == 'workflow_dispatch' && inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

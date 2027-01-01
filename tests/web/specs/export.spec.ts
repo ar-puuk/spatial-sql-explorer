@@ -5,7 +5,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import { exportDialog as dialog, exportVia, fixture, inspectParquet, openFile, openQueryPanel, runQuery, writeParcels, writePoints } from './helpers'
+import { exportDialog as dialog, exportVia, fixture, inspectParquet, openFile, openQueryPanel, runQuery, writeParcels, writePoints, writeWithoutOneGeometry } from './helpers'
 
 const sha = (file: string) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 test.describe('export: GeoJSON, GeoParquet and CSV (US1)', () => {
@@ -70,8 +70,8 @@ test.describe('export: GeoJSON, GeoParquet and CSV (US1)', () => {
     expect(Number(rows[1].split(',')[1])).toBeCloseTo(-114, 3)
   })
 
-  test('invalid geometry is written as an empty geometry, and announced', async ({ page }) => {
-    await openFile(page, fixture('world-boundaries.geojson'), '?e2e=1')
+  test('a row without a geometry is written with an empty one, and announced', async ({ page }) => {
+    await openFile(page, writeWithoutOneGeometry(), '?e2e=1')
     await page.getByRole('button', { name: 'Export data…' }).click()
     await expect(dialog(page)).toContainText('1 row has no valid geometry')
     const gj = await exportVia(page, { format: 'GeoJSON' })

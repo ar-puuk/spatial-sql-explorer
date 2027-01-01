@@ -20,10 +20,11 @@ export interface ExportState {
 const exportState = (): Thenable<ExportState | null> => vscode.commands.executeCommand('spatialExplorer._getExportState')
 
 /** Opens a copy of a fixture in a temp dir (exports go next to it). */
-export async function openCopy(fixture: string, viewType = 'spatialExplorer.editorOption'): Promise<{ dir: string; file: string }> {
+export async function openCopy(fixture: string, viewType = 'spatialExplorer.editorOption', edit?: (text: string) => string): Promise<{ dir: string; file: string }> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'se-export-'))
   const file = path.join(dir, fixture)
   fs.copyFileSync(path.resolve(__dirname, '../../fixtures', fixture), file)
+  if (edit) fs.writeFileSync(file, edit(fs.readFileSync(file, 'utf8')))
   await openPath(file, viewType)
   return { dir, file }
 }
@@ -62,7 +63,12 @@ suite('Spec 005 US1: export in VS Code', () => {
 
   test('GeoParquet and GeoJSON are saved next to the source; the source is unchanged', async function () {
     this.timeout(120000)
-    const { dir, file } = await openCopy('world-boundaries.geojson')
+    const { dir, file } = await openCopy('world-boundaries.geojson', undefined, (text) => {
+      // One country without a geometry.
+      const data = JSON.parse(text) as { features: Array<{ geometry: unknown }> }
+      data.features[0].geometry = null
+      return JSON.stringify(data)
+    })
     const before = sha(file)
     try {
       const parquet = path.join(dir, 'world-boundaries-export.parquet')

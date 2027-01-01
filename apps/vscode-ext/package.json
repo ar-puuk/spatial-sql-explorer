@@ -237,8 +237,9 @@
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "@types/node": "^26.6.5",
     "@types/vscode": "^1.85.0",
-    "@vscode/vsce": "^4.0.0",
+    "@vscode/vsce": "4.0.0",
     "esbuild": "^0.28.2",
+    "ovsx": "1.5.1",
     "typescript": "^6.0.3",
     "vite": "^8.3.4"
   }
