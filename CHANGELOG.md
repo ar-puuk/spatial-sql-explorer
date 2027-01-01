@@ -9,6 +9,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A style file could run SQL when a data file opened.** A condition in a `.qml` next to the data (loaded automatically), or a shared link's query, could hide a second statement that changed the open layer's values in memory. Files on disk were never changed, and the engine's block on file and network access held. Such text is now refused.
+
+### Fixed
+
+- **Exporting "Filtered" or "Selected" rows ignored Filter by shape** and wrote every row, and the table kept its unfiltered row count. The table, the count and the file now agree. "Selected" exports exactly the ticked rows, also those a later filter hides.
+- **Opening a file while another was still opening could mix the two** (one file's name over the other's table). The newer file now replaces the one in progress.
+- **Sums of whole numbers and DECIMAL columns showed `<16 bytes>`** instead of their value.
+- **In VS Code, files over 32 MiB never opened** in windows where the file can't be read in parts.
+
 ## [1.3.3] - 2026-12-09
 
 ### Changed
