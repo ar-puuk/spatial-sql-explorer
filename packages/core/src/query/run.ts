@@ -61,32 +61,37 @@ const bbox = (r: { min_x: number | null; min_y: number | null; max_x: number | n
 export async function buildQueryResult(ctx: BuildContext, statement: string): Promise<BuiltResult> {
   const { conn, isCancelled } = ctx
   const cap = materializeCap()
+  const never = (): boolean => false
   await streamRows(conn, materializeSql(statement, cap), isCancelled)
   try {
     const n = await singleRow<{ n: bigint | number }>(conn, `SELECT count(*) AS n FROM ${RESULT_STAGING}`, isCancelled)
     let rows = Number(n.n)
-    let kind: BuiltResult['kind'] = 'table'
+    const kind: BuiltResult['kind'] = rows <= cap ? 'table' : 'view'
     let reRuns = false
-    // The query succeeded: it replaces the previous result now. Not cancellable
-    // midway, so a result always exists.
-    const never = (): boolean => false
-    await dropResult(conn)
-    if (rows <= cap) await streamRows(conn, promoteStagingSql(), never)
-    else {
+    if (kind === 'view') {
       // Over the cap: a view over the statement, not a copy (research §9).
-      await streamRows(conn, `DROP TABLE IF EXISTS ${RESULT_STAGING}`, never)
-      await streamRows(conn, resultViewSql(statement), never)
-      kind = 'view'
+      await dropRelation(conn, RESULT_STAGING)
+      await streamRows(conn, resultViewSql(statement, RESULT_STAGING), never)
       const plan: string[] = []
-      await streamRows(conn, `EXPLAIN SELECT * FROM ${RESULT_TABLE}`, isCancelled, (batch) => {
+      await streamRows(conn, `EXPLAIN SELECT * FROM ${RESULT_STAGING}`, isCancelled, (batch) => {
         for (const r of batch) plan.push(String(r.explain_value ?? ''))
       })
       reRuns = reRunsFromPlan(plan.join('\n'))
-      const total = await singleRow<{ n: bigint | number }>(conn, `SELECT count(*) AS n FROM ${RESULT_TABLE}`, isCancelled)
+      const total = await singleRow<{ n: bigint | number }>(conn, `SELECT count(*) AS n FROM ${RESULT_STAGING}`, isCancelled)
       rows = Number(total.n)
     }
-    return await describe(ctx, rows, kind, reRuns)
+    // Everything that can be cancelled or fail reads the staged result: until the swap below, the previous
+    // result and the facts that describe it both stay as they were.
+    const built = await describe(ctx, rows, kind, reRuns)
+    await dropRelation(conn, RESULT_TABLE)
+    if (kind === 'table') await streamRows(conn, promoteStagingSql(), never)
+    else {
+      await streamRows(conn, resultViewSql(statement), never)
+      await dropRelation(conn, RESULT_STAGING)
+    }
+    return built
   } catch (err) {
+    await dropRelation(conn, RESULT_STAGING).catch(() => {})
     if (err instanceof QueryCancelledError || err instanceof ResultDeclinedError) throw err
     // Errors from our own follow-up SQL must not point into the user's
     // statement: drop the LINE block (and so the position).
@@ -95,22 +100,22 @@ export async function buildQueryResult(ctx: BuildContext, statement: string): Pr
   }
 }
 
-/** Drops `__se_result`, whichever it is: a table, or (when DuckDB says so) a view. */
-export async function dropResult(conn: BuildContext['conn']): Promise<void> {
+/** Drops a result relation, whichever it is: a table, or (when DuckDB says so) a view. */
+async function dropRelation(conn: BuildContext['conn'], name: string): Promise<void> {
   const never = (): boolean => false
   try {
-    await streamRows(conn, dropResultSql('table'), never)
+    await streamRows(conn, dropResultSql('table', name), never)
   } catch (err) {
     if (!/is of type View/i.test(err instanceof Error ? err.message : String(err))) throw err
-    await streamRows(conn, dropResultSql('view'), never)
+    await streamRows(conn, dropResultSql('view', name), never)
   }
 }
 
-/** Columns, geometry, CRS, extent and counts of __se_result (one stats pass; no rows fetched). */
+/** Columns, geometry, CRS, extent and counts of the staged result (one stats pass; no rows fetched). */
 async function describe(ctx: BuildContext, rowCount: number, kind: BuiltResult['kind'], reRuns: boolean): Promise<BuiltResult> {
   const { conn, isCancelled } = ctx
   const columns: Array<{ name: string; type: string }> = []
-  await streamRows(conn, `DESCRIBE ${RESULT_TABLE}`, isCancelled, (rows) => {
+  await streamRows(conn, `DESCRIBE ${RESULT_STAGING}`, isCancelled, (rows) => {
     // Hidden engine columns (spec 007) are neither displayed, styled nor exported.
     for (const r of rows) if (!String(r.column_name).startsWith('__se_')) columns.push({ name: String(r.column_name), type: String(r.column_type) })
   })
@@ -127,7 +132,7 @@ async function describe(ctx: BuildContext, rowCount: number, kind: BuiltResult['
            min(ST_XMin(${g})) FILTER (WHERE ok) AS min_x, min(ST_YMin(${g})) FILTER (WHERE ok) AS min_y,
            max(ST_XMax(${g})) FILTER (WHERE ok) AS max_x, max(ST_YMax(${g})) FILTER (WHERE ok) AS max_y,
            list(DISTINCT ST_GeometryType(${g})::VARCHAR) FILTER (WHERE ok) AS gtypes
-         FROM (SELECT ${g}, (${g} IS NOT NULL AND ST_IsValid(${g})) AS ok FROM ${RESULT_TABLE})`,
+         FROM (SELECT ${g}, (${g} IS NOT NULL AND ST_IsValid(${g})) AS ok FROM ${RESULT_STAGING})`,
         isCancelled
       )
     : null

@@ -9,6 +9,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A style file could run SQL when a data file opened.** A condition in a `.qml` next to the data (loaded automatically), or a shared link's query, could hide a second statement that changed the open layer's values in memory. Files on disk were never changed, and the engine's block on file and network access held. Such text is now refused.
+- **`EXPLAIN ANALYZE` ran statements that are otherwise refused**, such as `EXPLAIN ANALYZE DELETE …`, which changed the open layer's rows in memory. `EXPLAIN` now accepts queries only.
+
+### Fixed
+
+- **Exporting "Filtered" or "Selected" rows ignored Filter by shape** and wrote every row, and the table kept its unfiltered row count. The table, the count and the file now agree. "Selected" exports exactly the ticked rows, also those a later filter hides.
+- **Opening a file while another was still opening could mix the two** (one file's name over the other's table). The newer file now replaces the one in progress.
+- **Sums of whole numbers and DECIMAL columns showed `<16 bytes>`** instead of their value.
+- **In VS Code, files over 32 MiB never opened** in windows where the file can't be read in parts.
+- **Colors and classes.** Categories on decimal and date columns are colored on large layers too; tied values stay in one quantile class; one row an expression cannot compute no longer blanks the whole style or its labels.
+- **Nothing is left over from before.** Results, searches, selections, drawing tools and dialogs of an earlier file or query no longer show up in a later one, and choosing a CRS for a result keeps the SQL you were editing.
+- **More files open.** Names with quotes, CSV files with text among the coordinates, GTFS feeds with optional files missing. A projection without an EPSG code is named in a notice.
+- **Edits made in QGIS to a saved `.qml` are read**, with a note. They were ignored before.
+- **Exports.** NaN and infinity are written as null in JSON and GeoJSON (the file was invalid); CSV with X and Y accepts multipoints; a notice says when a format leaves heights out.
+- **Print layout.** Charts pick the largest groups by what they show; a change made during a capture is no longer lost; an atlas export uses the settings it started with and has a Stop button; Google Fonts cover the text of legends, tables and charts.
+- **Dot density** works on columns with NaN or infinity. **Snippets** measure correctly on every longitude and latitude layer, not only EPSG:4326.
+- **Drawing and dialogs.** Undo and redo, keyboard focus and failure messages work where they did nothing. A crashed raster reader starts again by itself.
+- **VS Code.** Several open viewers no longer mix up their requests, files or status bar. A start-up failure shows a message in place of a blank panel.
+- **Web app.** It starts when the browser blocks its storage; clearing stored layers while one is being read no longer hangs.
+- **An optional engine extension that cannot be loaded** no longer stops every file from opening; only what needs it is not offered.
+- **Cancel opening** answers within about two seconds also while the engine is still starting.
+
+### Known issue
+
+- **The A5 grid is not available on a new installation.** DuckDB's extension server replaced the A5 file this version uses with one that does not work with its engine, so it is refused. Bin into cells offers H3 and says so. An installation that already has the original file keeps A5.
+
 ## [1.3.3] - 2026-12-09
 
 ### Changed

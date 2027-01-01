@@ -64,7 +64,7 @@ describe('label settings (spec 011 US6)', () => {
     const expr = setLabels(on(), { source: { kind: 'expression', expression: "name || ' (' || lanes || ')'" } })
     expect(styleDataColumns(expr)).toEqual([LABEL_COLUMN])
     const resolved = resolveStyle(expr, layer)
-    expect(computedColumns(expr, resolved)).toEqual([{ name: LABEL_COLUMN, sql: "TRY_CAST((name || ' (' || lanes || ')') AS VARCHAR)", type: 'VARCHAR' }])
+    expect(computedColumns(expr, resolved)).toEqual([{ name: LABEL_COLUMN, sql: "TRY_CAST(TRY((name || ' (' || lanes || ')')) AS VARCHAR)", type: 'VARCHAR' }])
     expect(computedColumns(expr, { ...resolved, labelError: 'No column "nam" in this layer.' })).toEqual([])
   })
 })

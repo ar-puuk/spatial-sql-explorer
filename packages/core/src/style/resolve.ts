@@ -5,7 +5,7 @@
 import type { Feature, Layer } from '../models.js'
 import { EXPRESSION_VALUE_COLUMN, NO_VALUE_COLOR, OTHER_COLOR, parseColor, rgbToHex, round, rendererColumns, ruleLabel, HEATMAP_METERS, type ClusterRenderer, type HeatmapRenderer, type RulesRenderer, type BivariateRenderer, type CategorizedRenderer, type GraduatedMethod, type GraduatedRenderer, type LayerStyle, type ResolvedChannel, type ResolvedClass, type ResolvedSizeChannel, type ResolvedStyle, type SizeChannel } from './model.js'
 import { legacyView, rendererFromEncoding, rendererOf, sizeChannelFromEncoding } from './legacy.js'
-import { JENKS_EXACT_LIMIT, classOf, compareCategories, equalIntervalBreaks, jenksBreaks, quantileBreaks, toCategory, toNumber } from './classify.js'
+import { JENKS_EXACT_LIMIT, classOf, compareCategories, equalIntervalBreaks, interpolate, jenksBreaks, quantileBreaks, quantilePosition, toCategory, toNumber } from './classify.js'
 import { rampById, rampColors } from './ramps.js'
 import { classSizes, proportionalSize } from './symbol.js'
 import { bivariateColor, bivariatePalette } from './bivariate.js'
@@ -959,9 +959,7 @@ function proportionalChannel(style: LayerStyle, layer: ResolveInput, dataKey: st
 /** QGIS's quantile from just the order statistics around each break (stats.ts quantilePositions). */
 function quantileFromStats(n: number, k: number, stats: Record<number, number>): number[] {
   return Array.from({ length: k - 1 }, (_, i) => {
-    const a = ((i + 1) / k) * (n - 1)
-    const lo = Math.floor(a)
-    const r = a - lo
-    return (1 - r) * (stats[lo] ?? 0) + r * (stats[Math.min(lo + 1, n - 1)] ?? stats[lo] ?? 0)
+    const { lo, hi, r } = quantilePosition(n, k, i + 1)
+    return interpolate(stats[lo] ?? 0, stats[hi] ?? stats[lo] ?? 0, r)
   })
 }

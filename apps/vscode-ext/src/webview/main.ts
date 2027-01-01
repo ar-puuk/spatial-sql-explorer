@@ -206,4 +206,13 @@ async function main(): Promise<void> {
 
 }
 
-void main()
+main().catch((err: unknown) => {
+  // Nothing was drawn: say why instead of leaving the panel blank.
+  const why = err instanceof Error ? err.message : String(err)
+  console.error('[start]', err)
+  const message = document.createElement('p')
+  message.setAttribute('role', 'alert')
+  message.style.cssText = 'margin: 24px; font-family: var(--vscode-font-family); color: var(--vscode-foreground);'
+  message.textContent = `Spatial Explorer could not start: ${why}. Close this tab and open the file again; if it keeps happening, reload the window.`
+  document.getElementById('app')?.replaceChildren(message)
+})

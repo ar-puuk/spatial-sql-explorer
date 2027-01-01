@@ -20,18 +20,15 @@ test('opening a real file renders the map and table with matching rows', async (
   await expect(page.locator('.viewer-layout')).toBeVisible({ timeout: 30000 })
   await expect(page.locator('.attribute-table table tbody tr:not(.spacer)').first()).toBeVisible({ timeout: 60000 })
 
-  // 179 valid features (1 topologically invalid geometry is skipped per
-  // FR-014 — see research.md / tasks.md T014's note on this exact dataset).
+  // 180 features (one invalid geometry is repaired on opening, issue 9).
   // Rows are virtualized (design-plan.md §8.1), so count the grid's data
   // rows via aria-rowcount (data rows + 1 header row) rather than the DOM,
   // and check the drawer header reports the same count.
-  // Spec 002 amendment: the row with invalid geometry is listed in the table
-  // (180 rows + 1 header row) and left off the map (179 mapped).
   await expect(page.getByRole('grid', { name: 'Attribute table' })).toHaveAttribute('aria-rowcount', '181')
   await expect(page.locator('.drawer-header .count')).toHaveText('180 features')
   const rendered = await page.locator('.attribute-table table tbody tr:not(.spacer)').count()
   expect(rendered).toBeGreaterThan(0)
-  expect(rendered).toBeLessThan(179)
+  expect(rendered).toBeLessThan(180)
 
   // MapView's canvas should have rendered too.
   await expect(page.locator('.map-pane canvas')).toBeVisible()

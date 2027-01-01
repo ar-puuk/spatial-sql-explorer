@@ -154,6 +154,8 @@
     onTerrainFailure?: () => void
     /** Spec 014: the open drawing tool, the finished shapes (the store owns them), and what changes them. */
     drawTool?: { purpose: ShapePurpose; tool: DrawTool } | null
+    /** Something the person asked of the map failed: said over it. */
+    onFailure?: (text: string) => void
     shapes?: readonly DrawnShape[]
     shapesRequest?: { seq: number; clear?: boolean; remove?: string[] } | null
     drawUnits?: UnitSystem
@@ -242,6 +244,7 @@
     onToggleTerrain = () => {},
     onTerrainFailure = () => {},
     drawTool = null,
+    onFailure,
     shapes = [],
     shapesRequest = null,
     drawUnits = 'metric',
@@ -675,6 +678,11 @@
     hoveredId = null
     previousSelected = null
     tickedApplied = new Set()
+    // The new source has no highlight yet: the selected and the ticked rows get theirs again.
+    untrack(() => {
+      applySelected()
+      applyTicked()
+    })
   }
 
   /**
@@ -1567,13 +1575,18 @@
   })
 
   let previousSelected: string | number | null = null
-  $effect(() => {
+  function applySelected(): void {
     const id = selectedFeatureId
-    void layer
     if (!map || !mapReady || styledTiles) return
     if (previousSelected !== null) setState(previousSelected, { selected: false })
     if (id !== null && id !== undefined) setState(id, { selected: true })
     previousSelected = id ?? null
+  }
+  $effect(() => {
+    void selectedFeatureId
+    void layer
+    void mapReady
+    untrack(() => applySelected())
   })
 
   // Spec 008 FR-012: ticked rows share the selection highlight (feature-state
@@ -1824,6 +1837,7 @@
         return made
       } catch (err) {
         console.warn('Spatial Explorer: the drawing tools could not start', err)
+        onFailure?.('The drawing tools could not start. Check the connection, then reload and try again.')
         return null
       } finally {
         drawStarting = null
@@ -2089,11 +2103,13 @@
   })
 
   // Basemap choice, theme default and failure fallback all arrive here.
-  let appliedBasemapId: string | null = null
+  // Compared whole: a new key for the basemap in use changes its addresses, not its id.
+  let appliedBasemap: string | null = null
   $effect(() => {
     const entry = basemap
-    if (!mapReady || entry.id === appliedBasemapId) return
-    appliedBasemapId = entry.id
+    const now = JSON.stringify(entry)
+    if (!mapReady || now === appliedBasemap) return
+    appliedBasemap = now
     void applyBasemap(entry)
   })
 

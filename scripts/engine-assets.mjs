@@ -103,6 +103,8 @@ const previous = (() => {
 })()
 
 const extensions = {}
+/** Community extensions whose published file is no longer the pinned one: left out of the mirror, the pin kept. */
+const unavailable = new Set()
 for (const name of EXTENSIONS) {
   const url = `${hostOf(name)}/${DUCKDB_VERSION}/${PLATFORM}/${name}.duckdb_extension.wasm`
   const cached = cachePath(name)
@@ -111,15 +113,23 @@ for (const name of EXTENSIONS) {
     const res = await fetch(url)
     if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
     buf = Buffer.from(await res.arrayBuffer())
-    fs.mkdirSync(path.dirname(cached), { recursive: true })
-    fs.writeFileSync(cached, buf)
   }
   const hash = sha256(buf)
   // A pinned extension must not change silently: refuse a different file for the same version.
   const was = previous?.extensions?.files?.[name]
   if (was && previous.extensions.duckdb === DUCKDB_VERSION && was.sha256 !== hash) {
+    // The app starts without an optional community extension, and the tests that need it are skipped (tests/web/specs/helpers.ts).
+    if (mirror && hostOf(name) === COMMUNITY) {
+      console.log(`::warning::${name}: ${url} is no longer the pinned file (${was.sha256}); got ${hash}. Left out of the mirror.`)
+      unavailable.add(name)
+      extensions[name] = was
+      continue
+    }
     throw new Error(`${name}: ${url} no longer matches its recorded SHA-256 (${was.sha256}); got ${hash}. Investigate before accepting it.`)
   }
+  // Kept only once it is known to be the pinned file.
+  fs.mkdirSync(path.dirname(cached), { recursive: true })
+  fs.writeFileSync(cached, buf)
   extensions[name] = { url, sha256: hash, bytes: buf.length }
 }
 
@@ -135,7 +145,7 @@ if (mirror) {
   put(sqlWasm.local, `npm/sql.js@${sqljsVersion}/dist/sql-wasm.wasm`)
   for (const r of Object.values(raster)) put(r.local, `npm/${r.pkg}@${r.package}/${r.file}`)
   for (const f of GDAL_FILES) put(gdal[f].local, `npm/gdal3.js@${gdalVersion}/dist/package/${f}`)
-  for (const name of EXTENSIONS) put(cachePath(name), `${subdir(name)}/${DUCKDB_VERSION}/${PLATFORM}/${name}.duckdb_extension.wasm`)
+  for (const name of EXTENSIONS.filter((n) => !unavailable.has(n))) put(cachePath(name), `${subdir(name)}/${DUCKDB_VERSION}/${PLATFORM}/${name}.duckdb_extension.wasm`)
 }
 
 const strip = ({ local: _local, ...rest }) => rest

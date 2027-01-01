@@ -13,6 +13,7 @@ import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as http from 'http'
 import * as path from 'path'
+import { pipeline } from 'stream'
 import * as vscode from 'vscode'
 
 export interface Registration {
@@ -127,9 +128,15 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse): void {
     'Content-Type': 'application/octet-stream',
     ...(range.kind === 'ok' ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
   })
-  fs.createReadStream(file, { start, end })
-    .on('error', () => res.destroy())
-    .pipe(res)
+  // An empty file has no last byte to read up to.
+  if (length === 0) {
+    res.end()
+    return
+  }
+  // pipeline closes the file when the reader goes away (every cancelled range read), which pipe does not.
+  pipeline(fs.createReadStream(file, { start, end }), res, (err) => {
+    if (err) res.destroy()
+  })
 }
 
 function listen(host: string, wanted: number): Promise<http.Server | null> {
@@ -146,12 +153,20 @@ async function start(): Promise<void> {
   port = (v4.address() as { port: number }).port
   // `localhost.` may resolve to ::1 first; serve the same port there when IPv6 loopback exists.
   const v6 = await listen('::1', port)
-  servers = v6 ? [v4, v6] : [v4]
-  const external = await vscode.env.asExternalUri(vscode.Uri.parse(`http://127.0.0.1:${port}/`))
+  const started = v6 ? [v4, v6] : [v4]
+  let external: vscode.Uri
+  try {
+    external = await vscode.env.asExternalUri(vscode.Uri.parse(`http://127.0.0.1:${port}/`))
+  } catch (err) {
+    for (const s of started) s.close()
+    throw err
+  }
   // Remote hosts forward the port to a local `localhost:<p>`; either way the
   // webview must use `localhost.` to avoid the service worker (research §3).
   const authority = external.authority.replace(/^(localhost|127\.0\.0\.1)(?=:|$)/, 'localhost.')
   externalBase = `${external.scheme}://${authority}`
+  // Last: a viewer that finds servers here takes the address without waiting.
+  servers = started
 }
 
 function stop(): void {

@@ -56,7 +56,7 @@
       {#if probe.status === 'running'}<span class="muted" role="status">Reading the raster…</span>{/if}
       <span class="spacer"></span>
       {#if area}
-        <SaveMenu items={SAVE_ITEMS} onPick={save} />
+        <SaveMenu items={SAVE_ITEMS} onPick={(id) => save(id).catch((err: unknown) => store.noteFailure(`The picture could not be made: ${err instanceof Error ? err.message : String(err)}`))} />
       {/if}
       <button type="button" class="icon" aria-label="Close the statistics" title="Close (the area comes off the map)" onclick={() => store.clearRasterProbe('area')}><Icon name="close" size={14} /></button>
     </header>

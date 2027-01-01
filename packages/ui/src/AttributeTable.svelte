@@ -279,6 +279,12 @@
   }
 
   function handleKeydown(e: KeyboardEvent): void {
+    // Keys typed into a header's filter are its own; a button or checkbox keeps Enter and Space.
+    const control = e.target === e.currentTarget ? null : (e.target as Element).closest('input, select, textarea, button')
+    if (control) {
+      const pressed = control instanceof HTMLButtonElement || (control instanceof HTMLInputElement && control.type === 'checkbox')
+      if (!pressed || e.key === 'Enter' || e.key === ' ') return
+    }
     const page = Math.max(1, Math.floor(viewportHeight / rowHeight) - 1)
     const base = activeIndex >= 0 ? activeIndex : selectedIndex
     switch (e.key) {

@@ -55,21 +55,28 @@ let pendingOpenFilesResolve: ((refs: OpenedFileRef[]) => void) | null = null
  * selected/dropped all of them together — the browser has no API to look up
  * sibling files from a single File handle (unlike VS Code's workspace.fs). A
  * bare .shp dropped alone surfaces as a clear ST_Read error (FR-011), per
- * contracts/host-adapter.md.
+ * contracts/host-adapter.md. `undo` makes the file open before these the open one again (they could not be opened).
  */
-export function provideFiles(files: File[]): void {
+export function provideFiles(files: File[]): { undo: () => void } {
   // Spec 013: a picked or dropped .gdb folder is many files; it is opened by the folder's name.
   const gdbFolder = files.find((f) => /^[^/]+\.gdb\//i.test(f.webkitRelativePath))?.webkitRelativePath.split('/')[0] ?? null
   const primary = gdbFolder ? { name: gdbFolder, size: files.reduce((sum, f) => sum + f.size, 0), lastModified: Math.max(...files.map((f) => f.lastModified)) } : (files.find((f) => !isLikelySidecar(f.name)) ?? files[0])
   const id = crypto.randomUUID()
   fileMap.set(id, files)
   // Spec 010 phase 9: the open file is also a workspace file (a query may name it); a geodatabase's tables are not.
+  const before = openGroup
   openGroup = gdbFolder ? null : files
   notifyWorkspace()
   // No path exists in the browser: name + size + mtime identifies "the same
   // file" across sessions well enough for query history (spec 002).
   pendingOpenFilesResolve?.([{ id, displayName: primary.name, stateKey: `${primary.name}|${primary.size}|${primary.lastModified}` }])
   pendingOpenFilesResolve = null
+  return {
+    undo: () => {
+      openGroup = before
+      notifyWorkspace()
+    },
+  }
 }
 
 // --- Spec 010 phase 9: files a query can name ------------------------------------
@@ -173,6 +180,12 @@ const ENGINE_CACHE = 'spatial-explorer-engine'
 const engineKey = (sha256: string, name: string): string => `${location.origin}/__engine/${sha256}/${name}`
 let persistAsked = false
 
+/** The engine's cache, or null where the browser has none or refuses it (an insecure context, blocked site data): the engine is then downloaded every time. */
+async function openEngineCache(): Promise<Cache | null> {
+  if (typeof caches === 'undefined') return null
+  return caches.open(ENGINE_CACHE).catch(() => null)
+}
+
 // A file the prefetch is downloading is shared with a feature that asks for it meanwhile (one download, not two).
 const engineDownloads = new Map<string, Promise<ArrayBuffer>>()
 
@@ -180,7 +193,10 @@ async function engineFile(file: EngineFileRef, options?: { refresh?: boolean; ca
   if (options?.refresh) return engineFileOnce(file, options)
   const key = engineKey(file.sha256, file.name)
   // A copy already kept is only checked for: its bytes are not read into memory.
-  if (options?.cacheOnly && !engineDownloads.has(key) && (typeof caches === 'undefined' || (await (await caches.open(ENGINE_CACHE)).match(key)))) return new ArrayBuffer(0)
+  if (options?.cacheOnly && !engineDownloads.has(key)) {
+    const cache = await openEngineCache()
+    if (!cache || (await cache.match(key).catch(() => null))) return new ArrayBuffer(0)
+  }
   let running = engineDownloads.get(key)
   if (!running) {
     running = engineFileOnce(file, {})
@@ -192,13 +208,13 @@ async function engineFile(file: EngineFileRef, options?: { refresh?: boolean; ca
 }
 
 async function engineFileOnce(file: EngineFileRef, options: { refresh?: boolean; cacheOnly?: boolean }): Promise<ArrayBuffer> {
-  // No Cache Storage (an insecure context, a locked-down browser): download every time (a prefetch has nowhere to keep it).
-  if (typeof caches === 'undefined') return options?.cacheOnly ? new ArrayBuffer(0) : fetchFromNetwork(file.url, file.sha256, file.name)
-  const cache = await caches.open(ENGINE_CACHE)
+  const cache = await openEngineCache()
+  // Nowhere to keep it: a prefetch has nothing to do.
+  if (!cache) return options?.cacheOnly ? new ArrayBuffer(0) : fetchFromNetwork(file.url, file.sha256, file.name)
   const key = engineKey(file.sha256, file.name)
-  if (options?.refresh) await cache.delete(key)
+  if (options?.refresh) await cache.delete(key).catch(() => false)
   else {
-    const hit = await cache.match(key)
+    const hit = await cache.match(key).catch(() => undefined)
     if (hit) return options?.cacheOnly ? new ArrayBuffer(0) : hit.arrayBuffer()
   }
   const bytes = await fetchFromNetwork(file.url, file.sha256, file.name)
@@ -212,8 +228,8 @@ async function engineFileOnce(file: EngineFileRef, options: { refresh?: boolean;
 }
 
 async function pruneEngineFiles(keep: string[]): Promise<void> {
-  if (typeof caches === 'undefined') return
-  const cache = await caches.open(ENGINE_CACHE)
+  const cache = await openEngineCache()
+  if (!cache) return
   for (const req of await cache.keys()) {
     const sha = new URL(req.url).pathname.split('/')[2]
     if (!keep.includes(sha)) await cache.delete(req)
@@ -243,6 +259,8 @@ export function createWebHostAdapter(): HostAdapter {
       // Resolves once the user picks/drops a file via App.svelte's UI
       // (provideFiles) — this is the web shell's equivalent of the VS Code
       // webview waiting for the extension host's file-transfer messages.
+      // An open still waiting for its files was overtaken by this one: it gets none.
+      pendingOpenFilesResolve?.([])
       return new Promise((resolve) => {
         pendingOpenFilesResolve = resolve
       })
@@ -279,7 +297,8 @@ export function createWebHostAdapter(): HostAdapter {
     },
     async resolveWorkspaceFiles(paths: string[]): Promise<WorkspaceResolution[]> {
       return paths.map((path) => {
-        const group = workspaceGroups.get(path) ?? (openGroup && primaryOf(openGroup).name === path ? openGroup : null)
+        // The open file first, as in the list: an added file of the same name doesn't take its place.
+        const group = (openGroup && primaryOf(openGroup).name === path ? openGroup : null) ?? workspaceGroups.get(path)
         return group ? { path, source: groupSource(path, group) } : { path, error: `Add ${path} to the workspace first (SQL tab, Add files…).`, missing: true }
       })
     },

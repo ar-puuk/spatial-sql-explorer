@@ -67,17 +67,18 @@ suite('Spec 002 US1: run a query in VS Code', () => {
   // SC-002: the default query matches spec 001's view for every format in the
   // spec 001 format matrix (mapped = spec 001's featureCount; invalid rows are
   // additionally listed).
+  // (Parquet is read in parts and not repaired, issue 9: its one invalid geometry stays off the map.)
   const parity: Array<{ file: string; viewType?: string; rows: number; mapped: number }> = [
-    { file: 'world-boundaries.geojson', viewType: 'spatialExplorer.editorOption', rows: 180, mapped: 179 },
-    { file: 'sample.fgb', rows: 180, mapped: 179 },
-    { file: 'sample.shp', rows: 180, mapped: 179 },
-    { file: 'sample.gml', viewType: 'spatialExplorer.editorOption', rows: 180, mapped: 179 },
-    { file: 'sample.gpkg', rows: 180, mapped: 179 },
+    { file: 'world-boundaries.geojson', viewType: 'spatialExplorer.editorOption', rows: 180, mapped: 180 },
+    { file: 'sample.fgb', rows: 180, mapped: 180 },
+    { file: 'sample.shp', rows: 180, mapped: 180 },
+    { file: 'sample.gml', viewType: 'spatialExplorer.editorOption', rows: 180, mapped: 180 },
+    { file: 'sample.gpkg', rows: 180, mapped: 180 },
     { file: 'sample.parquet', viewType: 'spatialExplorer.editorOption', rows: 180, mapped: 179 },
     { file: 'sample-wkb.parquet', viewType: 'spatialExplorer.editorOption', rows: 180, mapped: 179 },
     { file: 'usa-utm12n.parquet', viewType: 'spatialExplorer.editorOption', rows: 1, mapped: 1 },
     { file: 'points.csv', viewType: 'spatialExplorer.editorOption', rows: 3, mapped: 3 },
-    { file: 'multi-layer.gpkg', rows: 180, mapped: 179 },
+    { file: 'multi-layer.gpkg', rows: 180, mapped: 180 },
   ]
   for (const c of parity) {
     test(`default query parity: ${c.file}`, async function () {
@@ -122,7 +123,7 @@ suite('Spec 002 US2: errors, refusals and cancel in VS Code', () => {
     await openAndWait('sample.gpkg')
     const s = await run("COPY layer TO 'x.csv'")
     assert.strictEqual(s?.phase, 'refused')
-    assert.strictEqual(s?.refusedReason, "Exporting results isn't available yet.")
+    assert.strictEqual(s?.refusedReason, 'Queries here only read. To save a result as a file, use Export in the bottom panel.')
   })
 
   test('an engine error reports its position', async function () {

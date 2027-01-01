@@ -70,6 +70,10 @@
   const StatsView = lazy(() => import('./raster/StatsView.svelte'))
   const loadLater = (c: { load(): Promise<void> }): void => void c.load().catch(() => {})
 
+  /** Asked for by the person: a part that cannot be fetched (offline, a new version on the server) is said so. */
+  const loadNow = (c: { load(): Promise<void> }): void =>
+    void c.load().catch(() => store.noteFailure('This part of Spatial Explorer could not be loaded. Check the connection, then reload and try again.'))
+
   const session = $derived(store.session)
   const layer = $derived(session.layer)
   const layout = $derived(store.layout)
@@ -291,17 +295,17 @@
   // tools, no Labels panel. One flag, from the store's capabilities.
   const isRaster = $derived(store.layerKind === 'raster')
   $effect(() => {
-    if (store.mapImageOpen) loadLater(PrintComposer)
-    if (galleryOpen) loadLater(BasemapGallery)
-    if (store.binDialog.open) loadLater(BinCellsDialog)
-    if (store.dotDialog.open) loadLater(DotDensityDialog)
-    if (store.exportOpen) loadLater(ExportDialog)
-    if (layout.sideOpen && layout.sideTab === 'style') loadLater(isRaster ? RasterStylePanel : LayerStylePanel)
+    if (store.mapImageOpen) loadNow(PrintComposer)
+    if (galleryOpen) loadNow(BasemapGallery)
+    if (store.binDialog.open) loadNow(BinCellsDialog)
+    if (store.dotDialog.open) loadNow(DotDensityDialog)
+    if (store.exportOpen) loadNow(ExportDialog)
+    if (layout.sideOpen && layout.sideTab === 'style') loadNow(isRaster ? RasterStylePanel : LayerStylePanel)
     if (isRaster) {
-      loadLater(ProfileView)
-      loadLater(StatsView)
+      loadNow(ProfileView)
+      loadNow(StatsView)
     }
-    if (layout.bottomTab === 'sql') loadLater(QueryPanel)
+    if (layout.bottomTab === 'sql') loadNow(QueryPanel)
   })
   // The pieces a person reaches for next are fetched one by one in idle time once the map has had its turn (the SQL
   // editor first: it is the largest), so opening them is instant. A small pause between them keeps each parse away from a file open.
@@ -559,6 +563,7 @@
           onDotDensity={() => void store.openDotDialog()}
           dotUnavailable={store.dotUnavailable}
           onTimeSlider={() => (store.timeSlider.open ? store.closeTimeSlider() : void store.openTimeSlider())}
+          onFailure={(text) => store.noteFailure(text)}
           timeSliderOpen={store.timeSlider.open}
           timeSliderUnavailable={store.timeSliderUnavailable}
         />

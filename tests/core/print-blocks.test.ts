@@ -17,7 +17,7 @@ describe('block SQL', () => {
   })
 
   it('a name with a quote is quoted', () => {
-    const { main } = blockSql({ kind: 'groups', category: 'a"b', valueField: null, ...all }, 'layer', null, null)
+    const { main } = blockSql({ kind: 'groups', category: 'a"b', valueField: null, aggregation: 'count', ...all }, 'layer', null, null)
     expect(main).toContain('CAST("a""b" AS VARCHAR)')
   })
 

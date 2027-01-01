@@ -3,6 +3,7 @@
 // (renderer type, band, range, colors, opacity, transparency) and our whole style rides in a custom property
 // (`spatialExplorer/raster`, JSON), so nothing is lost on a round trip through us. A file written by QGIS alone is read from
 // its elements, with a note for what could not be matched.
+import { escapeXml } from '../style/model.js'
 import { fromQgis, isNeutralAdjustment, toQgisBrightnessContrast, toQgisSaturation } from './display.js'
 import type { RasterFacts, RasterPaletteEntry, RasterStyle } from './types.js'
 import { RASTER_COLORMAPS, defaultRasterStyle, isColormap, sanitizeRasterStyle } from './style.js'
@@ -10,7 +11,6 @@ import { RASTER_COLORMAPS, defaultRasterStyle, isColormap, sanitizeRasterStyle }
 /** The custom property our JSON is kept in. */
 export const RASTER_QML_PROPERTY = 'spatialExplorer/raster'
 
-const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const num = (n: number): string => (Number.isInteger(n) ? String(n) : String(Number(n.toPrecision(9))))
 
 /** True when the text is a QGIS raster style (a raster renderer), as opposed to a vector one (`<renderer-v2>`). */
@@ -53,7 +53,7 @@ export function rasterStyleToQml(style: RasterStyle, facts: Pick<RasterFacts, 'b
     const ranges = [0, 1, 2].map((i) => style.rescale?.[i] ?? [style.min, style.max])
     renderer = `<rasterrenderer type="multibandcolor" redBand="${r}" greenBand="${g}" blueBand="${b}" alphaBand="-1" opacity="${opacity}" nodataColor="">${transparency(style)}${contrast('redContrastEnhancement', ranges[0][0], ranges[0][1])}${contrast('greenContrastEnhancement', ranges[1][0], ranges[1][1])}${contrast('blueContrastEnhancement', ranges[2][0], ranges[2][1])}</rasterrenderer>`
   } else if (style.mode === 'paletted') {
-    const entries = (options.palette ?? []).map((p) => `<paletteEntry value="${p.value}" color="${esc(p.color)}" alpha="255" label="${p.value}"/>`).join('')
+    const entries = (options.palette ?? []).map((p) => `<paletteEntry value="${p.value}" color="${escapeXml(p.color)}" alpha="255" label="${p.value}"/>`).join('')
     renderer = `<rasterrenderer type="paletted" band="${band}" alphaBand="-1" opacity="${opacity}" nodataColor="">${transparency(style)}${entries ? `<colorPalette>${entries}</colorPalette>` : ''}</rasterrenderer>`
   } else if (style.colormap === 'gray') {
     renderer = `<rasterrenderer type="singlebandgray" grayBand="${band}" gradient="${style.reversed ? 'WhiteToBlack' : 'BlackToWhite'}" alphaBand="-1" opacity="${opacity}" nodataColor="">${transparency(style)}${contrast('contrastEnhancement', style.min, style.max)}</rasterrenderer>`
@@ -62,12 +62,12 @@ export function rasterStyleToQml(style: RasterStyle, facts: Pick<RasterFacts, 'b
     const items = ramp
       .map((color, i) => {
         const value = style.min + ((style.max - style.min) * i) / (ramp.length - 1)
-        return `<item value="${num(value)}" color="${esc(color)}" alpha="255" label="${num(value)}"/>`
+        return `<item value="${num(value)}" color="${escapeXml(color)}" alpha="255" label="${num(value)}"/>`
       })
       .join('')
     renderer = `<rasterrenderer type="singlebandpseudocolor" band="${band}" alphaBand="-1" opacity="${opacity}" classificationMin="${num(style.min)}" classificationMax="${num(style.max)}" nodataColor="">${transparency(style)}<rastershader><colorrampshader colorRampType="INTERPOLATED" classificationMode="1" clip="0" minimumValue="${num(style.min)}" maximumValue="${num(style.max)}" labelPrecision="4">${items}</colorrampshader></rastershader></rasterrenderer>`
   }
-  const json = esc(JSON.stringify(style))
+  const json = escapeXml(JSON.stringify(style))
   const display = style.display && !isNeutralAdjustment(style.display) ? style.display : null
   const filters = display
     ? `
@@ -75,7 +75,7 @@ export function rasterStyleToQml(style: RasterStyle, facts: Pick<RasterFacts, 'b
     <huesaturation colorizeBlue="128" colorizeGreen="128" colorizeOn="0" colorizeRed="255" colorizeStrength="100" grayscaleMode="0" invertColors="0" saturation="${toQgisSaturation(display)}"/>`
     : ''
   return `<!DOCTYPE qgis PUBLIC 'http://mrcc.com/qgis.dtd' 'SYSTEM'>
-<qgis version="${esc(options.version ?? '3.34.0')}">
+<qgis version="${escapeXml(options.version ?? '3.34.0')}">
   <pipe>
     ${renderer}${filters}
   </pipe>

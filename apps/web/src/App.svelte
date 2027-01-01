@@ -208,7 +208,7 @@
         const canvas = renderToCanvas(
           {
             title: '', subtitle: '', paperSize: 'custom', orientation: 'landscape', customSize: { width: w, height: h, unit: 'px' }, showTitle: false, showSubtitle: false, showLegend: legendSpec !== null,
-            showScaleBar: false, showNorthArrow: false, showFooter: false, footerText: '', showAttribution: false, pageMargin: 'none', mapBorderWidth: 0, legend: legendSpec,
+            showScaleBar: false, showNorthArrow: false, showAttribution: false, pageMargin: 'none', mapBorderWidth: 0, legend: legendSpec,
             metersPerPixel: 0, bearingDeg: 0, mapImage: shot.frame, mapImageWidth: w, mapImageHeight: h,
           },
           96
@@ -269,10 +269,15 @@
   let fileName = $state<string | null>(null)
   let input: HTMLInputElement
 
+  /** The latest pick or drop: the files of an earlier one that are still being looked at are not opened any more. */
+  let latestPick = 0
+  /** What is on the map: a pick that fails or is cancelled leaves it there (a raster), and the header and the link name it again. */
+  let onShow: { fileName: string | null; isSample: boolean } | null = null
+
   function handleFiles(fileList: FileList | File[]): void {
     const files = Array.from(fileList)
-    isSample = files.length === 1 && files[0] === sampleFile
     if (files.length === 0) return
+    isSample = files.length === 1 && files[0] === sampleFile
     // Order matters: store.load() must run first so its internal
     // hostAdapter.openFiles() call registers its pending-resolve callback
     // (synchronously, inside the Promise executor, before load()'s first
@@ -281,14 +286,28 @@
     // callback registered yet) and load() then awaits a promise that never
     // resolves — a real bug caught via Playwright testing, not a platform
     // issue (see tasks.md T029/T030's notes).
-    void store.load()
+    const layerBefore = store.session.layer
+    const loading = store.load()
+    const pick = ++latestPick
+    let provided: { undo: () => void } | null = null
+    void loading.then(() => {
+      if (pick !== latestPick || !store.session.layer) return
+      if (store.session.layer !== layerBefore) onShow = { fileName, isSample }
+      else if (onShow) {
+        ;({ fileName, isSample } = onShow)
+        provided?.undo()
+      }
+    })
     // Spec 024: a GTFS feed picked as a folder, or as its loose text files, is one zip from here on.
     void gtfsFeedFile(files).then(
       (feed) => {
+        if (pick !== latestPick) return
         if (feed) fileName = feed.name
-        provideFiles(feed ? [feed] : files)
+        provided = provideFiles(feed ? [feed] : files)
       },
-      () => provideFiles(files)
+      () => {
+        if (pick === latestPick) provided = provideFiles(files)
+      }
     )
     fileName = files.find((f) => /^[^/]+\.gdb\//i.test(f.webkitRelativePath))?.webkitRelativePath.split('/')[0] ?? files.find((f) => !/\.(shx|dbf|prj|cpg|qml|sld|tfw|wld|ovr)$/i.test(f.name) && !/\.aux\.xml$/i.test(f.name))?.name ?? files[0].name
   }

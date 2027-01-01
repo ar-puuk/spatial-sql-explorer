@@ -5,6 +5,7 @@
 // Templates use the editor's snippet syntax: `${1:default}` is a field, and a field number used twice is one field written twice.
 // `plainSql` drops the markers (what the query reads when nothing is edited), and is what the tests run against the engine.
 import type { Bbox, GeometryType } from '../models.js'
+import { isInDegrees, reprojectToWgs84Sql } from '../crs.js'
 import { quoteIdent } from '../query/util.js'
 import { isNumericType } from '../style/resolve.js'
 
@@ -365,11 +366,13 @@ export function snippetContextFor(input: {
   srid: number | null
   geometryType: GeometryType
   extent: Bbox | null
+  /** The extent in the layer's own coordinates. */
+  sourceExtent?: Bbox | null
   columns: ReadonlyArray<{ name: string; type: string }>
   files: readonly string[]
 }): SnippetContext {
-  const geographic = input.srid === null || input.srid === 4326
-  const geom4326 = geographic ? input.geom : `ST_Transform(${input.geom}, 'EPSG:${Math.floor(input.srid ?? 4326)}', 'EPSG:4326', always_xy := true)`
+  const geographic = isInDegrees(input.srid, input.sourceExtent ?? null, input.extent)
+  const geom4326 = reprojectToWgs84Sql(input.geom, input.srid)
   return {
     table: input.table,
     geom: input.geom,

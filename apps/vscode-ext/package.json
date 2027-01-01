@@ -44,6 +44,12 @@
   "activationEvents": [
     "onStartupFinished"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Spatial Explorer runs SQL written in the files it opens (layer styles can hold expressions). Trust the workspace to use it."
+    }
+  },
   "contributes": {
     "configuration": {
       "title": "Spatial Explorer",
@@ -231,8 +237,9 @@
     "@sveltejs/vite-plugin-svelte": "^7.3.1",
     "@types/node": "^26.6.5",
     "@types/vscode": "^1.85.0",
-    "@vscode/vsce": "^4.0.0",
+    "@vscode/vsce": "4.0.0",
     "esbuild": "^0.28.2",
+    "ovsx": "1.5.1",
     "typescript": "^6.0.3",
     "vite": "^8.3.4"
   }

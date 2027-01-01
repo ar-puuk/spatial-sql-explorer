@@ -16,12 +16,12 @@ import { loadSqlWasm } from './engineAssets.js'
 import { isOutOfMemory, outOfMemoryMessage } from './outOfMemory.js'
 import { registerSource, type RegisteredSource } from './source/register.js'
 import { formatFromFileName, readModeFor, testOverrides } from './source/readModes.js'
-import { epsgFrom, extentToWgs84, parquetFacts } from './source/facts.js'
+import { describeCrs, epsgFrom, extentToWgs84, geoParquetCrs, parquetFacts, unnumberedCrsNotice } from './source/facts.js'
 import { internalLayerViewSql, publicLayerViewSql, visibleColumns } from './source/layerSql.js'
 import { reprojectToWgs84Sql, resolveCrsInfo } from './crs.js'
 import type { Bbox, DatasetFacts, GeometryIssueCounts, Layer, OpenPhase, QueryableTable, ReadModeKind, SpatialIndexKind } from './models.js'
 import { QuerySession, SOURCE_TABLE, ISSUES_TABLE, type LayerViewInfo } from './query/session.js'
-import { geometryTypeOf, QueryCancelledError, quoteIdent, singleRow, streamRows } from './query/util.js'
+import { geometryTypeOf, QueryCancelledError, quoteIdent, quoteLiteral, singleRow, streamRows } from './query/util.js'
 import { listGeoPackageLayers, planSqliteSource } from './source/sqlite.js'
 import { fileSqlNames, RESERVED_NAMES_SQL, type FileSqlNames } from './sql/names.js'
 import { activeLayerOf, isFileGeodatabase, listLayers, mayHaveLayers, readLayerSql, type FileLayer } from './source/layers.js'
@@ -69,6 +69,8 @@ interface FromExpr {
   geometryColumn: string | null
   /** Source CRS when the strategy itself knows it (GeoParquet); undefined = ask ST_Read_Meta. */
   srid?: number | null
+  /** The name of a CRS that has no EPSG code, when the file gives one. */
+  unnumberedCrs?: string | null
   /** Source column names from the one DESCRIBE each open runs (every ST_Read bind re-ingests the file). */
   columns: string[]
 }
@@ -91,20 +93,18 @@ async function describeColumns(conn: AsyncDuckDBConnection, fromExpr: string): P
  * still goes through ST_GeomFromWKB.
  */
 async function geoParquetFromExpr(conn: AsyncDuckDBConnection, vfsPath: string, materialize: boolean): Promise<FromExpr> {
-  const fromExpr = await readerSource(conn, `read_parquet('${vfsPath}')`, materialize)
+  const fromExpr = await readerSource(conn, `read_parquet(${quoteLiteral(vfsPath)})`, materialize)
   const columns = await describeColumns(conn, fromExpr)
 
   let primary: string | null = null
-  let metaSrid: number | null | undefined
+  let stated = describeCrs(null)
   try {
-    const meta = await conn.query(`SELECT decode(value) AS geo FROM parquet_kv_metadata('${vfsPath}') WHERE decode(key) = 'geo'`)
+    const meta = await conn.query(`SELECT decode(value) AS geo FROM parquet_kv_metadata(${quoteLiteral(vfsPath)}) WHERE decode(key) = 'geo'`)
     const raw = meta.toArray()[0]?.toJSON().geo as string | undefined
     if (raw) {
       const geo = JSON.parse(raw) as { primary_column?: string; columns?: Record<string, { crs?: unknown }> }
       primary = geo.primary_column ?? null
-      const crs = primary ? geo.columns?.[primary]?.crs : undefined
-      // GeoParquet: an absent crs means OGC:CRS84 (WGS84 lon/lat), stated, not assumed.
-      metaSrid = crs === undefined ? 4326 : crs === null ? null : epsgFrom(JSON.stringify((crs as { id?: unknown }).id ?? crs))
+      stated = geoParquetCrs(primary ? geo.columns?.[primary]?.crs : undefined)
     }
   } catch {
     // Not GeoParquet metadata we can read; fall back to column types.
@@ -119,10 +119,10 @@ async function geoParquetFromExpr(conn: AsyncDuckDBConnection, vfsPath: string, 
   const col = quoteIdent(pick.name)
   const names = columns.map((c) => c.name)
   if (pick.type.toUpperCase().startsWith('GEOMETRY')) {
-    return { fromExpr, geomExpr: col, geometryColumn: pick.name, srid: epsgFrom(pick.type) ?? metaSrid ?? null, columns: names }
+    return { fromExpr, geomExpr: col, geometryColumn: pick.name, srid: epsgFrom(pick.type) ?? stated.srid, unnumberedCrs: stated.unnumbered ?? describeCrs(pick.type).unnumbered, columns: names }
   }
   if (pick.type.toUpperCase() === 'BLOB') {
-    return { fromExpr, geomExpr: `ST_GeomFromWKB(${col})`, geometryColumn: pick.name, srid: metaSrid ?? null, columns: names }
+    return { fromExpr, geomExpr: `ST_GeomFromWKB(${col})`, geometryColumn: pick.name, srid: stated.srid, unnumberedCrs: stated.unnumbered, columns: names }
   }
   throw new Error(`The Parquet column "${pick.name}" (${pick.type}) is not a geometry or WKB column.`)
 }
@@ -148,6 +148,10 @@ async function readerSource(conn: AsyncDuckDBConnection, reader: string, materia
   return RAW_TABLE
 }
 
+/** A point from two columns; a row whose coordinates aren't both numbers (`N/A`, blank) has no geometry, and stays in the table. */
+const pointSql = (x: string, y: string): string =>
+  `CASE WHEN isfinite(TRY_CAST(${x} AS DOUBLE)) AND isfinite(TRY_CAST(${y} AS DOUBLE)) THEN ST_Point(TRY_CAST(${x} AS DOUBLE), TRY_CAST(${y} AS DOUBLE)) END`
+
 /** Builds the SQL FROM-source expression for a given read strategy. */
 async function buildFromExpr(conn: AsyncDuckDBConnection, strategy: ReadStrategy, vfsPath: string, materialize: boolean, layer: string | null = null, reader?: string): Promise<FromExpr> {
   switch (strategy) {
@@ -157,20 +161,20 @@ async function buildFromExpr(conn: AsyncDuckDBConnection, strategy: ReadStrategy
       // broke every GML file; research.md §9). Use the GEOMETRY-typed column.
       // Spec 008 US3: one named layer of a file holding several. GeoPackage
       // and SQLite layers come with their own reader (research §16).
-      const fromExpr = await readerSource(conn, reader ?? (layer === null ? `ST_Read('${vfsPath}')` : readLayerSql(vfsPath, layer)), materialize)
+      const fromExpr = await readerSource(conn, reader ?? (layer === null ? `ST_Read(${quoteLiteral(vfsPath)})` : readLayerSql(vfsPath, layer)), materialize)
       const columns = await describeColumns(conn, fromExpr)
       const geometry = columns.find((c) => c.type.toUpperCase().startsWith('GEOMETRY'))
       if (!geometry) throw new Error('This file has no geometry column.')
       // Current DuckDB types the column with its CRS (`GEOMETRY('EPSG:4326')`),
       // which saves the ST_Read_Meta call, itself another full ingest of the
       // file. A plain GEOMETRY type falls back to ST_Read_Meta.
-      const typed = epsgFrom(geometry.type)
+      const typed = describeCrs(geometry.type)
       return {
         fromExpr,
         geomExpr: quoteIdent(geometry.name),
         geometryColumn: geometry.name,
         columns: columns.map((c) => c.name),
-        ...(typed !== null ? { srid: typed } : {}),
+        ...(typed.srid !== null ? { srid: typed.srid } : { unnumberedCrs: typed.unnumbered }),
       }
     }
     case 'parquet':
@@ -185,18 +189,26 @@ async function buildFromExpr(conn: AsyncDuckDBConnection, strategy: ReadStrategy
       // CASE/COALESCE expression at bind time regardless of which branch
       // would execute, so a single static expression referencing all three
       // naming variants fails outright on a CSV that only has `lon`/`lat`.
-      const reader = strategy === 'xlsx' ? `read_xlsx('${vfsPath}')` : `read_csv_auto('${vfsPath}')`
-      const fromExpr = await readerSource(conn, reader, materialize)
+      const path = quoteLiteral(vfsPath)
+      const fromExpr =
+        strategy === 'xlsx'
+          ? await readerSource(conn, `read_xlsx(${path})`, materialize)
+          : await readerSource(conn, `read_csv_auto(${path})`, materialize).catch((err: unknown) => {
+              // The types come from the first rows: a text further down a column that looked numeric fails the read.
+              // Once more with the types decided by every row.
+              if (!/^Conversion Error/i.test(err instanceof Error ? err.message : String(err))) throw err
+              return readerSource(conn, `read_csv_auto(${path}, sample_size = -1)`, materialize)
+            })
       const names = (await describeColumns(conn, fromExpr)).map((c) => c.name)
       const columns = new Set(names.map((n) => n.toLowerCase()))
       if (columns.has('lon') && columns.has('lat')) {
-        return { fromExpr, geomExpr: 'ST_Point(lon, lat)', geometryColumn: null, srid: null, columns: names }
+        return { fromExpr, geomExpr: pointSql('lon', 'lat'), geometryColumn: null, srid: null, columns: names }
       }
       if (columns.has('longitude') && columns.has('latitude')) {
-        return { fromExpr, geomExpr: 'ST_Point(longitude, latitude)', geometryColumn: null, srid: null, columns: names }
+        return { fromExpr, geomExpr: pointSql('longitude', 'latitude'), geometryColumn: null, srid: null, columns: names }
       }
       if (columns.has('wkt')) {
-        return { fromExpr, geomExpr: 'ST_GeomFromText(wkt)', geometryColumn: null, srid: null, columns: names }
+        return { fromExpr, geomExpr: 'TRY(ST_GeomFromText(wkt))', geometryColumn: null, srid: null, columns: names }
       }
       throw new Error(`${strategy === 'xlsx' ? 'Excel workbook' : 'CSV file'} has no recognized coordinate columns (lon/lat, longitude/latitude, or wkt).`)
     }
@@ -227,7 +239,7 @@ async function detectSourceSrid(conn: AsyncDuckDBConnection, vfsPath: string, st
   const metaRes = await conn.query(`
     SELECT layers[1].geometry_fields[1].crs.auth_name AS auth_name,
            layers[1].geometry_fields[1].crs.auth_code AS auth_code
-    FROM ST_Read_Meta('${vfsPath}')
+    FROM ST_Read_Meta(${quoteLiteral(vfsPath)})
   `)
   const row = metaRes.toArray()[0]?.toJSON() as { auth_name: string | null; auth_code: string | null } | undefined
   if (!row || row.auth_name !== 'EPSG' || !row.auth_code) return null
@@ -321,7 +333,8 @@ export async function openFile(ref: OpenedFileRef, deps: OpenFileDeps, hooks: Op
         void interrupt().catch(() => {})
         const stopped = await Promise.race([settled, new Promise<boolean>((r) => setTimeout(() => r(false), CANCEL_GRACE_MS))])
         if (stopped) return
-        await resetDuckDb()
+        // Not awaited: an engine that is still starting ends once it is up; the next open starts its own.
+        void resetDuckDb()
         abort(new QueryCancelledError())
       }),
   }, options)
@@ -415,6 +428,7 @@ async function openFileOnce(ref: OpenedFileRef, deps: OpenFileDeps, hooks: OpenH
   // FlatGeobuf is ~1,500x faster from memory (research §4).
   if (mode.mode === 'whole' && source.kind !== 'bytes' && (format === 'flatgeobuf' || source.size <= (testOverrides().wholeBytes ?? MATERIALIZE_MAX_BYTES))) {
     source = await refetchWhole()
+    checkCancelled()
   }
 
   const styleSidecar = source.styleSidecar
@@ -451,7 +465,7 @@ async function openFileOnce(ref: OpenedFileRef, deps: OpenFileDeps, hooks: OpenH
     // it, which is much faster than fetching it again.
     let sqliteBytes: Uint8Array | null = format === 'geopackage' && source.kind === 'bytes' ? source.bytes.slice() : null
     registered = await registerSource(db, source, refetchWhole)
-    if (gtfs) await prepareGtfs(conn)
+    if (gtfs) await prepareGtfs(conn, gtfs.inventory)
     await testDelay(checkCancelled)
     // Spec 008 US3: a file holding several layers is listed (its catalog only), and one is opened.
     let layers: FileLayer[] = gtfs ? gtfs.layers : gdb ? gdb.catalog.layers : []
@@ -644,6 +658,8 @@ interface OpenedTable {
   invalid: number | null
   /** Issue 9: what became of the rows with a geometry problem when the file opened (whole-read formats). */
   geometryIssues?: GeometryIssueCounts
+  /** The name of the file's CRS when it has no EPSG code to place the layer by. */
+  unnumberedCrs?: string | null
 }
 
 function factsOf(table: QueryableTable, opened: OpenedTable, readMode: ReadModeKind, fallback: string | null): DatasetFacts {
@@ -661,6 +677,7 @@ function factsOf(table: QueryableTable, opened: OpenedTable, readMode: ReadModeK
     readMode,
     spatialIndex: opened.spatialIndex,
     fallback,
+    ...(opened.unnumberedCrs ? { notice: unnumberedCrsNotice(opened.unnumberedCrs) } : {}),
   }
 }
 
@@ -756,7 +773,7 @@ async function openParquetInParts(ctx: ModeContext): Promise<OpenedTable> {
     sourceExtent,
     geometryType: pf.geometryTypes.length ? geometryTypeOf(pf.geometryTypes) : 'Polygon',
   }
-  return { table, spatialIndex, invalid, view: { index: pf.covering ? 'columns' : 'bbox-table', geom: quoteIdent(geomName), attrs: attrs.filter((a) => !isGeometryColumn(table, a)) } }
+  return { table, spatialIndex, invalid, unnumberedCrs: pf.unnumberedCrs, view: { index: pf.covering ? 'columns' : 'bbox-table', geom: quoteIdent(geomName), attrs: attrs.filter((a) => !isGeometryColumn(table, a)) } }
 }
 
 /** Rows of `layer` whose geometry is missing or invalid (one full scan). */
@@ -858,7 +875,7 @@ async function openWhole(ctx: ModeContext, strategy: ReadStrategy): Promise<Open
     sourceExtent: box(stats.sx0, stats.sy0, stats.sx1, stats.sy1),
     geometryType: geometryTypeOf(stats.gtypes),
   }
-  return { table, spatialIndex: 'built', invalid: rows - features, geometryIssues, view: { index: 'columns', geom: quoteIdent(geomName), attrs: attrs.filter((a) => !isGeometryColumn(table, a)) } }
+  return { table, spatialIndex: 'built', invalid: rows - features, geometryIssues, unnumberedCrs: srid === null ? read.unnumberedCrs : null, view: { index: 'columns', geom: quoteIdent(geomName), attrs: attrs.filter((a) => !isGeometryColumn(table, a)) } }
 }
 
 /** Other geometry columns stay out of map attributes (they're shown as text in the table). */

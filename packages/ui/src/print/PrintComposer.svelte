@@ -6,6 +6,7 @@
   // Recapture map refreshes it. Opening the composer captures at once.
   import { onMount, tick, untrack } from 'svelte'
   import Icon from '../Icon.svelte'
+  import { keepTabInside } from '../focusTrap.js'
   import type { LegendSpec } from '../mapImage.js'
   import type { ViewerStore } from '../viewerStore.svelte.js'
   import { PrintComposer } from './composer.svelte.js'
@@ -156,27 +157,29 @@
       else if (!busy) onClose()
       return
     }
-    if (e.key === 'Tab' && dialog) {
-      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')).filter((el) => el.tabIndex >= 0 && el.offsetParent !== null)
-      if (!focusable.length) return
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault()
-        last.focus()
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault()
-        first.focus()
-      }
-    }
+    if (dialog) keepTabInside(e, dialog)
   }
+
+  // Focus stays in the dialog: it opens on the main button, which is disabled until the map is captured, and a button
+  // that is disabled while it works would drop the focus (and with it Escape and Tab). The dialog holds it meanwhile.
+  let lastFocused: HTMLElement | null = null
+  $effect(() => {
+    const working = busy || !c.captured
+    if (c.drawingExtent || !dialog) return
+    void tick().then(() => {
+      if (!dialog) return
+      const here = document.activeElement
+      if (here !== dialog && dialog.contains(here) && !(here as HTMLElement).matches(':disabled')) return
+      const back = lastFocused?.isConnected && !lastFocused.matches(':disabled') ? lastFocused : working ? null : dialog.querySelector<HTMLElement>('button.primary')
+      ;(back ?? dialog).focus()
+    })
+  })
 
   onMount(() => {
     const observer = new ResizeObserver(schedule)
     if (pane) observer.observe(pane)
     void c.recapture()
     c.attach()
-    void tick().then(() => dialog?.querySelector<HTMLElement>('button.primary')?.focus())
     return () => {
       observer.disconnect()
       cancelAnimationFrame(frame)
@@ -194,13 +197,14 @@
     style:height={frameBox ? `${frameBox.height}px` : undefined}
     style:position={frameBox ? 'absolute' : undefined}
   >
-  <div class="dialog" role="dialog" aria-modal="true" aria-label="Print map" bind:this={dialog}>
+  <div class="dialog" role="dialog" aria-modal="true" aria-label="Print map" tabindex="-1" bind:this={dialog} onfocusin={(e) => { if (e.target !== dialog) lastFocused = e.target as HTMLElement }}>
     <header>
       <h2>Print map</h2>
       <button type="button" class="icon-button" aria-label="Close" title="Close" disabled={busy} onclick={onClose}><Icon name="close" /></button>
     </header>
     <div class="body">
-      <div class="controls-pane">
+      <!-- An atlas is made with the settings of the click: they cannot be changed until it is done or stopped. -->
+      <div class="controls-pane" inert={c.exporting}>
         <Controls {c}>
           {#snippet scale()}<ScaleExtent {c} />{/snippet}
           {#snippet atlas()}{#if !c.isRaster}<AtlasEditor {c} />{/if}{/snippet}
@@ -250,7 +254,7 @@
       </div>
     </div>
     <footer>
-      {#if c.atlas.progress}<span class="progress" role="status">Page {c.atlas.progress.current} of {c.atlas.progress.total}…</span>{:else if c.exporting}<span class="progress" role="status">Making the file…</span>{/if}
+      {#if c.atlas.progress}<span class="progress" role="status">Page {c.atlas.progress.current} of {c.atlas.progress.total}…</span><button type="button" class="secondary" disabled={c.atlasStopping} onclick={() => c.stopAtlas()}>{c.atlasStopping ? 'Stopping…' : 'Stop'}</button>{:else if c.exporting}<span class="progress" role="status">Making the file…</span>{/if}
       <span class="spacer"></span>
       <button type="button" class="secondary" disabled={busy || !c.captured} onclick={() => void c.copy()}><Icon name={c.copied ? 'check' : 'copy'} size={14} />{c.copied ? 'Copied' : 'Copy to clipboard'}</button>
       {#if c.atlas.active}

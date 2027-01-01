@@ -28,6 +28,7 @@ apps/web/public/engine-mirror/
 screenshots/
 test-results/
 playwright-report/
+.vitest/
 
 # Env
 .env

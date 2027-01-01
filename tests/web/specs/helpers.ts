@@ -9,8 +9,15 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const FIXTURES = path.resolve(__dirname, '../../vscode-ext/fixtures')
 export const fixture = (name: string): string => path.join(FIXTURES, name)
 
+/**
+ * The A5 file the engine is pinned to was replaced on DuckDB's server by one that does not link with this engine
+ * (October 2026), so only a machine that kept the original has it in its test mirror.
+ */
+export const HAS_A5 = fs.existsSync(path.resolve(__dirname, '../../../scripts/.engine-cache/mirror/community-extensions/v1.5.6/wasm_eh/a5.duckdb_extension.wasm'))
+export const needsA5 = (): void => test.skip(!HAS_A5, 'the pinned A5 extension is not in the test mirror')
+
 /** Opens a file in the web app and waits until its data is drawn. Basemap requests get a stub style (no network). */
-export async function openFile(page: Page, file: string, search = ''): Promise<void> {
+export async function openFile(page: Page, file: string | string[], search = ''): Promise<void> {
   await page.route('https://tiles.openfreemap.org/styles/**', (route) =>
     route.fulfill({ json: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#ddd' } }] } })
   )
@@ -93,6 +100,15 @@ export function writePoints(count: number): string {
 }
 
 /** 100 points with value = i² (spec 003 graduated parity fixture; the VS Code suite writes the same file). */
+/** The 180 countries with the first one's geometry taken away. */
+export function writeWithoutOneGeometry(): string {
+  const data = JSON.parse(fs.readFileSync(fixture('world-boundaries.geojson'), 'utf8')) as { features: Array<{ geometry: unknown }> }
+  data.features[0].geometry = null
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'se-empty-')), 'countries.geojson')
+  fs.writeFileSync(file, JSON.stringify(data))
+  return file
+}
+
 export function writeSquares(): string {
   const features = Array.from({ length: 100 }, (_, i) => `{"type":"Feature","properties":{"value":${i * i}},"geometry":{"type":"Point","coordinates":[${(-112 + i * 0.01).toFixed(2)},40.5]}}`)
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'se-sq-')), 'squares.geojson')

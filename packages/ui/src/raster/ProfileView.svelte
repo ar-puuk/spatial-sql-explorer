@@ -155,7 +155,7 @@
           value={view}
           onChange={(v) => (view = v === 'table' ? 'table' : 'chart')}
         />
-        <SaveMenu items={SAVE_ITEMS} onPick={save} />
+        <SaveMenu items={SAVE_ITEMS} onPick={(id) => save(id).catch((err: unknown) => store.noteFailure(`The picture could not be made: ${err instanceof Error ? err.message : String(err)}`))} />
       {/if}
       <button type="button" class="icon" aria-label="Close the profile" title="Close (the line comes off the map)" onclick={() => store.clearRasterProbe('profile')}><Icon name="close" size={14} /></button>
     </header>

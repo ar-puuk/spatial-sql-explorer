@@ -2,7 +2,7 @@
 // report the *original* source CRS to the user (FR-007), and disclose when
 // WGS84 had to be assumed because the file had no CRS information (FR-015).
 
-import type { CrsInfo } from './models.js'
+import type { Bbox, CrsInfo } from './models.js'
 
 export const WGS84: CrsInfo = { label: 'EPSG:4326 (WGS84)', isWgs84: true }
 
@@ -24,6 +24,13 @@ export function reprojectToWgs84Sql(geometryColumn: string, sourceSrid: number |
     return geometryColumn
   }
   return `ST_Transform(${geometryColumn}, 'EPSG:${sourceSrid}', 'EPSG:4326', always_xy := true)`
+}
+
+/** Whether a layer's own coordinates are longitude and latitude: its code says so, or its extent is the same in degrees (NAD83, ETRS89, ...). */
+export function isInDegrees(srid: number | null, sourceExtent: Bbox | null, extent: Bbox | null): boolean {
+  if (srid === null || srid === 4326) return true
+  // Datums differ by far less than a hundredth of a degree in most places, and by less than a tenth anywhere.
+  return sourceExtent !== null && extent !== null && sourceExtent.every((v, i) => Math.abs(v - extent[i]) < 0.1)
 }
 
 /**

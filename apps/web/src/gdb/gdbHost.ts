@@ -10,6 +10,7 @@ import {
   layerDomains,
   listZipNames,
   loadGdalFile,
+  untilAborted,
   type EngineSource,
   type FileSource,
   type GdbCallOptions,
@@ -85,9 +86,13 @@ export function createWebGdbHost(options: { engine: Pick<EngineSource, 'host'>; 
   /** One command at a time: a worker runs one GDAL call at a time anyway. */
   let queue: Promise<unknown> = Promise.resolve()
 
-  const stop = (): void => {
+  const stop = (why = 'The geodatabase reader was stopped. Open the geodatabase again.'): void => {
     if (idle) clearTimeout(idle)
     idle = null
+    // Whoever still waits for this worker would wait for ever.
+    const waiting = [...pending.values()]
+    pending.clear()
+    for (const p of waiting) p.reject(new GdbError(why, 'unreadable'))
     worker?.terminate()
     worker = null
     ready = null
@@ -124,12 +129,7 @@ export function createWebGdbHost(options: { engine: Pick<EngineSource, 'host'>; 
       else p.reject(new GdbError(m.message, m.code as GdbError['code']))
     }
     w.onerror = (event) => {
-      const error = new GdbError(`The geodatabase reader stopped: ${event.message || 'unknown error'}`, 'unreadable')
-      for (const [id, p] of pending) {
-        pending.delete(id)
-        p.reject(error)
-      }
-      stop()
+      stop(`The geodatabase reader stopped: ${event.message || 'unknown error'}`)
     }
     worker = w
     const glue = new TextDecoder().decode(files['gdal3.js'])
@@ -144,8 +144,12 @@ export function createWebGdbHost(options: { engine: Pick<EngineSource, 'host'>; 
 
   const run = <T>(message: (id: number) => ToWorker, callOptions: GdbCallOptions): Promise<T> => {
     const task = async (): Promise<T> => {
-      if (callOptions.signal?.aborted) throw new GdbError('Cancelled.', 'cancelled')
+      const stopIfCancelled = (): void => {
+        if (callOptions.signal?.aborted) throw new GdbError('Cancelled.', 'cancelled')
+      }
+      stopIfCancelled()
       const w = await start(callOptions.onProgress)
+      stopIfCancelled()
       const id = nextId++
       const done = post<T>(w, message(id), callOptions.onProgress)
       const onAbort = (): void => {
@@ -159,12 +163,13 @@ export function createWebGdbHost(options: { engine: Pick<EngineSource, 'host'>; 
         return await done
       } finally {
         callOptions.signal?.removeEventListener('abort', onAbort)
-        if (worker) idle = setTimeout(stop, IDLE_MS)
+        if (worker) idle = setTimeout(() => stop(), IDLE_MS)
       }
     }
     const next = queue.then(task, task)
     queue = next.catch(() => {})
-    return next
+    // Cancel answers at once, also while the reader downloads (which goes on, for the next time) or another call runs.
+    return untilAborted(next, callOptions.signal)
   }
 
   const filesOf = async (ref: OpenedFileRef): Promise<GdbFiles> => {
@@ -252,13 +257,7 @@ export function createWebGdbHost(options: { engine: Pick<EngineSource, 'host'>; 
       let handle: File | undefined = inMemory.get(memoryKey)
       const cached = handle !== undefined || (dir !== null && (await readText(dir, `${file}.done`)) !== null)
       if (!cached) {
-        let result: ConvertResult
-        try {
-          result = await run<ConvertResult>((id) => ({ op: 'convert', id, source, key, layer: { name: layer.name, spatial: layer.spatial }, assumeCrs: callOptions.assumeCrs, file }), callOptions)
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'QuotaExceededError') throw new GdbError('The browser has no room to keep the converted layer. Clear the stored layers (the button in the header) or free some disk space.', 'too-large')
-          throw err
-        }
+        const result = await run<ConvertResult>((id) => ({ op: 'convert', id, source, key, layer: { name: layer.name, spatial: layer.spatial }, assumeCrs: callOptions.assumeCrs, file }), callOptions)
         if (result.bytes) {
           // No origin-private storage here (a Firefox private window, blocked site data): kept in memory until the tab closes.
           handle = new File([result.bytes], file)
@@ -292,7 +291,7 @@ export function createWebGdbHost(options: { engine: Pick<EngineSource, 'host'>; 
     },
 
     async clearCache(): Promise<{ files: number; bytes: number }> {
-      stop()
+      stop('The stored layers were cleared while a geodatabase was being read. Open it again.')
       catalogs.clear()
       const { files, bytes } = await measure()
       inMemory.clear()

@@ -38,13 +38,13 @@ export function promoteStagingSql(): string {
  * build's `duckdb_tables()` no longer lists the table under its new name
  * (research.md, US3 outcomes), so the caller tries a table, then a view.
  */
-export function dropResultSql(kind: 'table' | 'view'): string {
-  return `DROP ${kind === 'view' ? 'VIEW' : 'TABLE'} IF EXISTS ${RESULT_TABLE}`
+export function dropResultSql(kind: 'table' | 'view', name: string = RESULT_TABLE): string {
+  return `DROP ${kind === 'view' ? 'VIEW' : 'TABLE'} IF EXISTS ${name}`
 }
 
 /** A big result is a view over the user's statement (re-run by each page, view and style). */
-export function resultViewSql(statement: string): string {
-  return `CREATE OR REPLACE TEMP VIEW ${RESULT_TABLE} AS\n${statement}`
+export function resultViewSql(statement: string, name: string = RESULT_TABLE): string {
+  return `CREATE OR REPLACE TEMP VIEW ${name} AS\n${statement}`
 }
 
 /**

@@ -27,13 +27,32 @@ export interface GtfsInventory {
   mode?: 'gdal' | 'sql'
   /** Whether `trips.txt` has a `shape_id` column (default: yes). */
   tripsHaveShapeId?: boolean
+  /** Optional columns this feed's `routes.txt` and `stops.txt` leave out (`missingGtfsColumns`). */
+  missing?: { readonly routes: readonly string[]; readonly stops: readonly string[] }
+}
+
+/** Columns the SQL below reads that GTFS lets a feed leave out. */
+const OPTIONAL_COLUMNS = { routes: ['route_short_name', 'route_long_name', 'route_color'], stops: ['stop_name'] } as const
+type OptionalTable = keyof typeof OPTIONAL_COLUMNS
+
+/** Which of them a feed leaves out, from the header of each table. */
+export function missingGtfsColumns(routesHeader: readonly string[], stopsHeader: readonly string[]): { routes: string[]; stops: string[] } {
+  const without = (table: OptionalTable, header: readonly string[]): string[] => OPTIONAL_COLUMNS[table].filter((c) => !header.includes(c))
+  return { routes: without('routes', routesHeader), stops: without('stops', stopsHeader) }
 }
 
 const csv = (table: string): string => `read_csv(${quoteLiteral(gtfsPath(`${table}.txt`))}, header = true, all_varchar = true, null_padding = true)`
+/** A table with the columns the feed leaves out as NULL, so one query fits every feed; `exclude` takes them off the layer again. */
+const completed = (inv: GtfsInventory, table: OptionalTable): string => {
+  const missing = inv.missing?.[table] ?? []
+  return missing.length ? `(SELECT *, ${missing.map((c) => `NULL::VARCHAR AS ${c}`).join(', ')} FROM ${csv(table)})` : csv(table)
+}
 const fgb = (layer: string): string => `ST_Read(${quoteLiteral(gtfsPath(`${layer}.fgb`))})`
 
 const NO_SHAPES = '(SELECT NULL::VARCHAR AS shape_id, NULL::GEOMETRY AS geom WHERE false)'
 const NO_TRIP_LINES = '(SELECT NULL::VARCHAR AS route_id, NULL::VARCHAR AS shape_id, NULL::GEOMETRY AS geom WHERE false)'
+
+const exclude = (columns: readonly string[]): string => (columns.length ? ` EXCLUDE (${columns.join(', ')})` : '')
 
 const isSql = (inv: GtfsInventory): boolean => inv.mode === 'sql'
 
@@ -41,9 +60,9 @@ const isSql = (inv: GtfsInventory): boolean => inv.mode === 'sql'
 const colorOf = (column: string, fallback: string): string => `CASE WHEN regexp_matches(coalesce(${column}, ''), '^[0-9A-Fa-f]{6}$') THEN '#' || upper(${column}) ELSE ${quoteLiteral(fallback)} END`
 
 /** Stops as a relation: every `stops.txt` column plus `geom`; a stop without usable coordinates has none. */
-function stopsGeomSql(_inv: GtfsInventory): string {
+function stopsGeomSql(inv: GtfsInventory): string {
   return `(SELECT *, CASE WHEN stop_lat BETWEEN -90 AND 90 AND stop_lon BETWEEN -180 AND 180 THEN ST_Point(stop_lon, stop_lat) END AS geom
-           FROM (SELECT t.* REPLACE (TRY_CAST(t.stop_lat AS DOUBLE) AS stop_lat, TRY_CAST(t.stop_lon AS DOUBLE) AS stop_lon) FROM ${csv('stops')} t))`
+           FROM (SELECT t.* REPLACE (TRY_CAST(t.stop_lat AS DOUBLE) AS stop_lat, TRY_CAST(t.stop_lon AS DOUBLE) AS stop_lon) FROM ${completed(inv, 'stops')} t))`
 }
 
 /** The shapes as (shape_id, geom) lines, from `shapes.txt` ordered by `shape_pt_sequence` (SQL mode). */
@@ -83,7 +102,7 @@ export function routesReaderSql(inv: GtfsInventory): string {
     ? `by_trip AS (SELECT route_id, geom FROM ${tripLinesSql(inv)})`
     : `by_trip AS (SELECT route_id, arg_max(geom, ST_NPoints(geom)) AS geom FROM ${inv.geometry.includes('trips') ? fgb('trips') : NO_TRIP_LINES}${inv.geometry.includes('trips') && withShapeColumn ? " WHERE coalesce(shape_id, '') = ''" : ''} GROUP BY route_id)`
   const parts = [
-    `routes AS (SELECT * FROM ${csv('routes')})`,
+    `routes AS (SELECT * FROM ${completed(inv, 'routes')})`,
     `trips AS (SELECT route_id, ${withShapeColumn ? 'shape_id' : "'' AS shape_id"} FROM ${csv('trips')})`,
     `by_shape AS (SELECT t.route_id, ST_Collect(list(g.geom)) AS geom FROM (SELECT DISTINCT route_id, shape_id FROM trips WHERE coalesce(shape_id, '') <> '') t JOIN (SELECT shape_id, geom FROM ${shapes}) g USING (shape_id) GROUP BY t.route_id)`,
     byTrip,
@@ -91,23 +110,23 @@ export function routesReaderSql(inv: GtfsInventory): string {
     `counts AS (SELECT route_id, count(*) AS n FROM trips GROUP BY route_id)`,
   ]
   const name = "coalesce(nullif(r.route_short_name, ''), nullif(r.route_long_name, ''), r.route_id)"
-  return `(WITH ${parts.join(', ')} SELECT r.* REPLACE (TRY_CAST(r.route_type AS INTEGER) AS route_type), c.n::BIGINT AS trips, ${colorOf('r.route_color', GTFS_ROUTE_FALLBACK)} AS color, ${name} AS name, g.geom FROM routes r JOIN geoms g USING (route_id) LEFT JOIN counts c USING (route_id))`
+  return `(WITH ${parts.join(', ')} SELECT r.*${exclude(inv.missing?.routes ?? [])} REPLACE (TRY_CAST(r.route_type AS INTEGER) AS route_type), c.n::BIGINT AS trips, ${colorOf('r.route_color', GTFS_ROUTE_FALLBACK)} AS color, ${name} AS name, g.geom FROM routes r JOIN geoms g USING (route_id) LEFT JOIN counts c USING (route_id))`
 }
 
 /** Fills the internal table of routes per stop. Needs `routes`, `trips` and `stop_times`. */
-export function servedTableSql(): string {
+export function servedTableSql(inv: GtfsInventory): string {
   return `CREATE OR REPLACE TABLE ${GTFS_SERVED_TABLE} AS
     WITH hits AS (SELECT DISTINCT t.route_id, trim(st.stop_id) AS stop_id FROM ${csv('stop_times')} st JOIN ${csv('trips')} t ON trim(st.trip_id) = t.trip_id)
     SELECT h.stop_id,
            string_agg(DISTINCT coalesce(nullif(r.route_short_name, ''), nullif(r.route_long_name, ''), r.route_id), ', ') AS routes,
            count(*)::BIGINT AS route_count,
            min(nullif(r.route_color, '')) AS route_color
-    FROM hits h JOIN ${csv('routes')} r USING (route_id) GROUP BY h.stop_id`
+    FROM hits h JOIN ${completed(inv, 'routes')} r USING (route_id) GROUP BY h.stop_id`
 }
 
 /** The stops, with the routes that serve each stop. */
 export function stopsSelectSql(inv: GtfsInventory): string {
-  return `SELECT s.* EXCLUDE (geom), v.routes, v.route_count, v.route_color, ${colorOf('v.route_color', GTFS_STOP_FALLBACK)} AS color, coalesce(nullif(s.stop_name, ''), s.stop_id) AS name, s.geom FROM ${stopsGeomSql(inv)} s LEFT JOIN ${GTFS_SERVED_TABLE} v ON trim(s.stop_id) = v.stop_id`
+  return `SELECT s.*${exclude(['geom', ...(inv.missing?.stops ?? [])])}, v.routes, v.route_count, v.route_color, ${colorOf('v.route_color', GTFS_STOP_FALLBACK)} AS color, coalesce(nullif(s.stop_name, ''), s.stop_id) AS name, s.geom FROM ${stopsGeomSql(inv)} s LEFT JOIN ${GTFS_SERVED_TABLE} v ON trim(s.stop_id) = v.stop_id`
 }
 
 /** The stops layer. */

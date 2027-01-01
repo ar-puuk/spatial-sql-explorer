@@ -3,6 +3,7 @@
 // contracts/host-webview-protocol.md. packages/core and packages/ui never
 // see any of this — they only see the HostAdapter interface.
 import { setTestOverrides, RangeNotSupportedError, type FileSource, type HostAdapter, type OpenedFileRef, type SaveResult, type StatusFields, type ThemeKind, type SaveOptions, type TestOverrides, type EngineFileRef, type WorkspaceResolution, type GdbCallOptions, type GdbCatalog, type GdbConverted, type GdbError, type GdbHost, type GdbLayerInfo, type GdbProgress, GdbError as GdbErrorClass } from '@spatial-explorer/core'
+import { FileTransfer, isTransferMessage, type TransferMessage } from './fileTransfer.js'
 
 declare function acquireVsCodeApi(): {
   postMessage(msg: unknown): void
@@ -38,12 +39,6 @@ const maplibreWorkerUrlPromise = new Promise<string>((resolve) => {
 /** asWebviewUri() of the bundled maplibre-gl worker, announced with the other assets. */
 export function getMaplibreWorkerUrl(): Promise<string> {
   return maplibreWorkerUrlPromise
-}
-
-interface PendingFile {
-  name: string
-  isPrimary: boolean
-  chunks: string[]
 }
 
 let assetsResolve: ((assets: DuckDbAssets) => void) | null = null
@@ -85,17 +80,19 @@ const infoPromise = new Promise<FileSourceInfo>((resolve, reject) => {
 // The whole-file transfer (spec 001's chunk protocol), requested on demand:
 // the fallback when partial reads fail, or FlatGeobuf "load for queries".
 // Every request is a fresh transfer: the engine takes (detaches) the buffers.
-let pendingFiles: Map<string, PendingFile> | null = null
+let transfer: FileTransfer | null = null
+let lastTransferId = 0
 let wholeResolve: ((source: FileSource) => void) | null = null
 let wholeReject: ((err: Error) => void) | null = null
 
 function requestWholeTransfer(reason: string): Promise<FileSource> {
-  pendingFiles = new Map()
+  const current = new FileTransfer(++lastTransferId)
+  transfer = current
   const promise = new Promise<FileSource>((resolve, reject) => {
     wholeResolve = resolve
     wholeReject = reject
   })
-  post({ type: 'requestBytes', reason })
+  post({ type: 'requestBytes', reason, transferId: current.id })
   return promise
 }
 
@@ -152,11 +149,21 @@ function bytesSource(files: Array<{ name: string; isPrimary: boolean; bytes: Uin
   }
 }
 
-function base64ToArrayBuffer(base64: string): ArrayBuffer {
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return bytes.buffer
+/**
+ * A step of the whole-file transfer. What goes wrong here (a damaged chunk, a
+ * file too large for this window's memory) fails the open: thrown in the
+ * message listener, it would leave the open waiting forever.
+ */
+function receiveTransfer(msg: TransferMessage): void {
+  try {
+    const files = transfer?.take(msg)
+    if (!files) return
+    transfer = null
+    wholeResolve?.(bytesSource(files))
+  } catch (err) {
+    transfer = null
+    wholeReject?.(new Error(`The file could not be transferred: ${err instanceof Error ? err.message : String(err)}`))
+  }
 }
 
 // Request/response over postMessage for host-side file dialogs and writes
@@ -219,12 +226,6 @@ window.addEventListener('message', (event: MessageEvent) => {
     placeSearchEnabled?: boolean
     primaryFileName?: string
     primaryFileUri?: string
-    fileName?: string
-    totalBytes?: number
-    chunkCount?: number
-    isPrimary?: boolean
-    index?: number
-    bytesBase64?: string
     message?: string
     requestId?: number
     result?: unknown
@@ -239,6 +240,11 @@ window.addEventListener('message', (event: MessageEvent) => {
   if (msg.type === 'requestResult' && msg.requestId !== undefined) {
     pendingRequests.get(msg.requestId)?.(msg.result)
     pendingRequests.delete(msg.requestId)
+    return
+  }
+
+  if (isTransferMessage(msg)) {
+    receiveTransfer(msg)
     return
   }
 
@@ -258,16 +264,6 @@ window.addEventListener('message', (event: MessageEvent) => {
     const info = event.data as FileSourceInfo
     if (info.testOverrides && Object.keys(info.testOverrides).length) setTestOverrides(info.testOverrides as TestOverrides)
     infoResolve?.(info)
-  } else if (msg.type === 'initFileStart' && msg.fileName) {
-    pendingFiles ??= new Map()
-    pendingFiles.set(msg.fileName, { name: msg.fileName, isPrimary: !!msg.isPrimary, chunks: new Array(msg.chunkCount ?? 1) })
-  } else if (msg.type === 'initFileChunk' && msg.fileName && msg.bytesBase64 !== undefined && msg.index !== undefined) {
-    const pending = pendingFiles?.get(msg.fileName)
-    if (pending) pending.chunks[msg.index] = msg.bytesBase64
-  } else if (msg.type === 'initFilesDone') {
-    if (pendingFiles && wholeResolve) {
-      wholeResolve(bytesSource([...pendingFiles.values()].map((f) => ({ name: f.name, isPrimary: f.isPrimary, bytes: new Uint8Array(base64ToArrayBuffer(f.chunks.join(''))) }))))
-    }
   } else if (msg.type === 'preferences') {
     placeSearchEnabled = msg.placeSearchEnabled
     preferenceListeners.forEach((cb) => cb())

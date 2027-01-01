@@ -37,19 +37,31 @@ export function checkExpression(text: string, purpose: ExpressionPurpose = 'cond
   return null
 }
 
+/** Functions the engine won't put inside TRY (their answer changes on every call). */
+const VOLATILE = new Set(['random', 'uuid', 'uuidv4', 'uuidv7', 'gen_random_uuid', 'nextval', 'currval'])
+
+/**
+ * `expression`, giving NULL for a row it fails on (a text that is no number, a logarithm of zero) instead of an error
+ * that would lose the whole style. Window and volatile functions can't be inside TRY and are used as they are.
+ */
+export function safeExpressionSql(expression: string): string {
+  const plain = tokenize(expression).some((t) => t.type === 'word' && (/^over$/i.test(t.text) || VOLATILE.has(t.text.toLowerCase())))
+  return plain ? `(${expression})` : `TRY((${expression}))`
+}
+
 /**
  * A feature's rule as SQL: the index of the first rule whose condition holds,
  * or -1. Rules not in `usable` (empty or invalid conditions) match nothing,
  * and keep their index.
  */
 export function ruleCaseSql(rules: ReadonlyArray<Pick<RuleDef, 'id' | 'where'>>, usable: ReadonlySet<string>): string {
-  const arms = rules.flatMap((r, i) => (usable.has(r.id) ? [`WHEN (${r.where}) THEN ${i}`] : []))
+  const arms = rules.flatMap((r, i) => (usable.has(r.id) ? [`WHEN ${safeExpressionSql(r.where)} THEN ${i}`] : []))
   return arms.length ? `CASE ${arms.join(' ')} ELSE -1 END` : '-1'
 }
 
 /** A graduated expression's value per feature, as a number (anything else is no value). */
 export function expressionValueSql(expression: string): string {
-  return `TRY_CAST((${expression}) AS DOUBLE)`
+  return `TRY_CAST(${safeExpressionSql(expression)} AS DOUBLE)`
 }
 
 /** Features per rule (`cls`: the rule index, -1 everything else), in one pass. */
@@ -59,7 +71,7 @@ export function ruleCountsSql(relation: string, rules: ReadonlyArray<Pick<RuleDe
 
 /** The type the engine gives `expression` over `relation` (no rows read). */
 export function expressionTypeSql(relation: string, expression: string): string {
-  return `DESCRIBE SELECT (${expression}) AS v FROM ${relation}`
+  return `DESCRIBE SELECT ${safeExpressionSql(expression)} AS v FROM ${relation}`
 }
 
 /** A column the engine computes for the map. */
@@ -99,7 +111,7 @@ export function computedColumns(style: LayerStyle, resolved: ResolvedStyle | nul
 
 /** Spec 011 US6: a label expression's text per feature (anything is shown as text; failures are no label). */
 export function labelTextSql(expression: string): string {
-  return `TRY_CAST((${expression}) AS VARCHAR)`
+  return `TRY_CAST(${safeExpressionSql(expression)} AS VARCHAR)`
 }
 
 /** `relation` with the computed columns added (the hidden row id and bbox columns are kept). */

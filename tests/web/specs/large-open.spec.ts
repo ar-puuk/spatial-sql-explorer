@@ -182,6 +182,6 @@ test.describe('US4: out of memory', () => {
 test('US4: a shapefile with its sidecars opens through file handles', async ({ page }) => {
   await page.goto('/?e2e=1&wholeBytes=0')
   await page.locator('input[type="file"]').setInputFiles(['shp', 'shx', 'dbf', 'prj', 'cpg'].map((ext) => fixture(`sample.${ext}`)))
-  await expect(statusBar(page)).toContainText('179 features', { timeout: 60000 })
+  await expect(statusBar(page)).toContainText('180 features', { timeout: 60000 })
   expect((await openState(page)).facts).toMatchObject({ rows: 180, readMode: 'whole', spatialIndex: 'built' })
 })

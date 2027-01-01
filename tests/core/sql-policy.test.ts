@@ -26,7 +26,7 @@ describe('allowed: queries', () => {
 })
 
 describe('allowed: utility', () => {
-  for (const sql of ['DESCRIBE layer', 'SHOW TABLES', 'SUMMARIZE layer', 'EXPLAIN SELECT 1', 'EXPLAIN ANALYZE SELECT 1']) {
+  for (const sql of ['DESCRIBE layer', 'SHOW TABLES', 'SUMMARIZE layer', 'EXPLAIN SELECT 1', 'EXPLAIN ANALYZE SELECT 1', 'EXPLAIN (ANALYZE, FORMAT json) SELECT 1', 'EXPLAIN ANALYZE (SELECT 1) UNION (SELECT 2)', 'EXPLAIN (SELECT 1)', 'EXPLAIN ANALYZE WITH x AS (SELECT 1) FROM x', 'EXPLAIN SUMMARIZE layer']) {
     it(sql, () => expect(classify(sql)).toEqual({ allowed: true, kind: 'utility' }))
   }
 })
@@ -86,7 +86,7 @@ describe('refused, with the contract reason', () => {
   }
 
   for (const sql of ["COPY layer TO 'x.csv'", "EXPORT DATABASE 'dir'"]) {
-    it(sql, () => expect(reason(sql)).toBe("Exporting results isn't available yet."))
+    it(sql, () => expect(reason(sql)).toBe('Queries here only read. To save a result as a file, use Export in the bottom panel.'))
   }
 
   for (const sql of ['INSTALL httpfs', 'LOAD httpfs', "ATTACH ':memory:' AS o", 'DETACH o', 'USE o']) {
@@ -105,5 +105,14 @@ describe('refused, with the contract reason', () => {
 
   it('an empty statement is refused rather than allowed', () => {
     expect(classify('   -- nothing ').allowed).toBe(false)
+  })
+})
+
+describe('EXPLAIN', () => {
+  it('is refused for a statement that would change something: ANALYZE runs it', () => {
+    const changes = ['DELETE FROM __se_source', 'UPDATE __se_source SET a = 0', 'INSERT INTO t VALUES (1)', 'TRUNCATE t', 'WITH x AS (SELECT 1) DELETE FROM t', 'DROP TABLE t', 'CREATE TEMP TABLE t AS SELECT 1', "COPY t TO 'x.csv'", 'SET threads = 1', '']
+    for (const explain of ['EXPLAIN', 'EXPLAIN ANALYZE', 'explain analyse', 'EXPLAIN (ANALYZE)', 'EXPLAIN (FORMAT json, ANALYZE true)', 'EXPLAIN /* x */ ANALYZE -- y\n']) {
+      for (const sql of changes) expect(classifyStatement(`${explain} ${sql}`, ['layer']).allowed, `${explain} ${sql}`).toBe(false)
+    }
   })
 })

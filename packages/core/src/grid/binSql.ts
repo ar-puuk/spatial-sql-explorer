@@ -2,6 +2,7 @@
 // columns), never the engine. The query is the product (contracts/bin-cells.md): it is put in the query panel,
 // where the user can read, edit and rerun it, and its result is an ordinary query result.
 import type { Bbox, GeometryType } from '../models.js'
+import { reprojectToWgs84Sql } from '../crs.js'
 import { quoteIdent } from '../query/util.js'
 import { isNumericType } from '../style/resolve.js'
 import { getGridSystem, splitDateLineSql, type GridSystem, type GridSystemId } from './gridSystems.js'
@@ -72,16 +73,13 @@ export interface FeatureSize {
 }
 
 /**
- * Spec 021: SQL for the average box of the layer's features (the first 5,000 rows), as `area_km2` and `span_km`. In degrees a box
- * is turned into kilometers at its latitude; in any other coordinate system the units are taken to be meters.
+ * Spec 021: SQL for the average box of the layer's features (the first 5,000 rows), as `area_km2` and `span_km`. The box is
+ * measured in longitude and latitude and turned into kilometers at its latitude, whatever the layer's units (meters, feet, NAD83 degrees).
  */
 export function featureSizeSql(geom: string, srid: number | null, source = 'layer'): string {
-  const w = `(ST_XMax(${geom}) - ST_XMin(${geom}))`
-  const h = `(ST_YMax(${geom}) - ST_YMin(${geom}))`
-  const geographic = srid === null || srid === 4326
-  const kmX = geographic ? `${w} * 111.32 * cos(radians((ST_YMax(${geom}) + ST_YMin(${geom})) / 2))` : `${w} / 1000.0`
-  const kmY = geographic ? `${h} * 111.32` : `${h} / 1000.0`
-  return `SELECT avg(x * y) AS area_km2, avg(x + y) AS span_km FROM (SELECT ${kmX} AS x, ${kmY} AS y FROM ${source} WHERE ${geom} IS NOT NULL AND NOT ST_IsEmpty(${geom}) LIMIT 5000)`
+  const kmX = '(ST_XMax(__se_w) - ST_XMin(__se_w)) * 111.32 * cos(radians((ST_YMax(__se_w) + ST_YMin(__se_w)) / 2))'
+  const kmY = '(ST_YMax(__se_w) - ST_YMin(__se_w)) * 111.32'
+  return `SELECT avg(x * y) AS area_km2, avg(x + y) AS span_km FROM (SELECT ${kmX} AS x, ${kmY} AS y FROM (SELECT ${reprojectToWgs84Sql(geom, srid)} AS __se_w FROM ${source} WHERE ${geom} IS NOT NULL AND NOT ST_IsEmpty(${geom}) LIMIT 5000))`
 }
 
 export interface BinQuery {

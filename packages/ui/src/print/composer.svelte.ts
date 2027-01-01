@@ -24,7 +24,7 @@ import { applyLegendEdits, editRow, legendEditorRows, moveRow, NO_LEGEND_EDITS, 
 import type { ViewerStore } from '../viewerStore.svelte.js'
 import { atlasPdf, atlasPngZip, copyLayoutToClipboard, layoutPdf, layoutPng, layoutSvg, type AtlasExportSource, type CapturedMap, type PageFile } from './export.js'
 import type { PrintExtent } from './extent.js'
-import { googleFamiliesOf, loadGoogleFont, unloadGoogleFonts } from './fonts.js'
+import { charactersOf, googleFamiliesOf, loadGoogleFont, unloadGoogleFonts } from './fonts.js'
 import { computeScaleRatio, mapBodyAspectRatio, mapPlacement, resolvePageSize, scaleZoomTarget, type CustomSize, type LayoutOptions } from './layout.js'
 
 export type ExportKind = 'png' | 'pdf' | 'svg'
@@ -40,6 +40,9 @@ export function sanitizeFilename(name: string): string {
 
 /** Device pixels per CSS pixel the map is captured at: sharper than the screen, within what the GPU draws. */
 const CAPTURE_RATIO = 2
+
+/** Thrown between the pages of an atlas the user stopped. */
+class AtlasStopped extends Error {}
 
 export class PrintComposer {
   /** The page's settings: remembered. */
@@ -125,14 +128,9 @@ export class PrintComposer {
     return googleFamiliesOf([l.titleStyle, l.subtitleStyle, l.footerStyle, l.panelStyle])
   }
 
-  /** Changes when the fonts to load do: the families and the text whose characters decide the subsets. */
-  get fontKey(): string {
-    const l = this.layout
-    return [this.googleFamilies.join('|'), this.fontConsent, l.title, l.subtitle, l.footerLeft, l.footerCenter, l.footerRight].join('\u0001')
-  }
 
   /** Loads the Google fonts the print uses, when the user agreed; asks first when `ask` and the question is open. */
-  async ensureFonts(ask = false): Promise<void> {
+  async ensureFonts(ask = false, characters = this.characters): Promise<void> {
     const families = this.googleFamilies
     if (!families.length) {
       this.fontNotice = null
@@ -147,10 +145,8 @@ export class PrintComposer {
       this.fontNotice = 'Google Fonts is not allowed, so a standard font is drawn instead.'
       return
     }
-    const l = this.layout
-    const text = [l.title, l.subtitle, l.footerLeft, l.footerCenter, l.footerRight].join(' ')
     const failed: string[] = []
-    for (const family of families) if (!(await loadGoogleFont(family, text))) failed.push(family)
+    for (const family of families) if (!(await loadGoogleFont(family, characters))) failed.push(family)
     this.fontNotice = failed.length ? `Could not get ${failed.join(', ')} from Google Fonts (offline, blocked, or no such family): a standard font is drawn instead.` : null
     this.fontsVersion++
   }
@@ -215,8 +211,8 @@ export class PrintComposer {
   toggleLegendRow(key: string, original: string, hidden: boolean): void {
     this.legendEdits = editRow(this.legendEdits, key, original, { hidden })
   }
-  moveLegendRow(group: number, original: string, direction: -1 | 1): void {
-    this.legendEdits = moveRow(this.#legend(), this.legendEdits, group, original, direction)
+  moveLegendRow(group: number, id: string, direction: -1 | 1): void {
+    this.legendEdits = moveRow(this.#legend(), this.legendEdits, group, id, direction)
   }
   setLegendTitle(title: string): void {
     this.legendEdits = { ...this.legendEdits, title: title.trim() ? title : null }
@@ -307,6 +303,11 @@ export class PrintComposer {
     return ctx ? { ...o, title: substituteAtlasTokens(o.title, ctx), subtitle: substituteAtlasTokens(o.subtitle, ctx), footerLeft: substituteAtlasTokens(o.footerLeft ?? '', ctx), footerCenter: substituteAtlasTokens(o.footerCenter ?? '', ctx), footerRight: substituteAtlasTokens(o.footerRight ?? '', ctx) } : o
   })
 
+  /** The characters on the page: they decide which parts of a font are fetched. */
+  characters = $derived.by(() => charactersOf(this.display))
+  /** Changes when the fonts to load do: the families, the agreement and the characters. */
+  fontKey = $derived.by(() => [this.googleFamilies.join('|'), this.fontConsent, this.characters].join('\u0001'))
+
   /** Only physical paper carries a true cartographic scale. */
   isMmPage = $derived(resolvePageSize(this.options).unit === 'mm')
   /** The 1:N scale the page renders the capture at, or 0. */
@@ -368,7 +369,7 @@ export class PrintComposer {
           if (r && 'points' in r) chart = { title: title(l.chartTitle), position: l.chartPosition, data: { kind: 'line', points: r.points, min: r.min, max: r.max, length: r.length, color: colors(1)[0] } }
         }
       } else if (l.chartCategoryField && (l.chartAggregation === 'count' || l.chartValueField)) {
-        const rows = (await store.printBlock({ kind: 'groups', category: l.chartCategoryField, valueField: l.chartAggregation === 'count' ? null : l.chartValueField, ...chartScope })) as GroupRow[] | null
+        const rows = (await store.printBlock({ kind: 'groups', category: l.chartCategoryField, valueField: l.chartAggregation === 'count' ? null : l.chartValueField, aggregation: l.chartType === 'pie' && l.chartAggregation === 'mean' ? 'sum' : l.chartAggregation, ...chartScope })) as GroupRow[] | null
         if (rows && Array.isArray(rows)) {
           if (l.chartType === 'pie') {
             const pie = pieData(rows, l.chartAggregation)
@@ -401,8 +402,12 @@ export class PrintComposer {
 
   /** Takes the map as it is now (or the part inside the print extent); in an atlas, drives the map to the current page. */
   async recapture(): Promise<void> {
+    if (this.capturing) {
+      // What was asked for meanwhile (another extent, a moved map) is captured when this one is done.
+      this.#dirty = true
+      return
+    }
     if (this.atlas.active) return this.goToAtlasPage(this.atlas.clampedIndex)
-    if (this.capturing) return
     this.capturing = true
     this.error = null
     try {
@@ -418,6 +423,7 @@ export class PrintComposer {
     } finally {
       this.capturing = false
     }
+    await this.#captureAgain()
   }
 
   /**
@@ -470,19 +476,15 @@ export class PrintComposer {
   }
 
   #dirty = false
-  /** Captures the moved map: at once, and again after it when it moved meanwhile (so a drag keeps up without a capture per event). */
+  /** One more capture when something changed during the last one (so a drag keeps up without a capture per event). */
+  async #captureAgain(): Promise<void> {
+    if (!this.#dirty || this.capturing) return
+    this.#dirty = false
+    await this.recapture()
+  }
   #refresh(): void {
     this.scaleNotice = null
-    if (this.capturing) {
-      this.#dirty = true
-      return
-    }
-    void this.recapture().then(() => {
-      if (this.#dirty) {
-        this.#dirty = false
-        this.#refresh()
-      }
-    })
+    void this.recapture()
   }
 
   /** Shows the saved extent box on the map when the composer opens; takes it down when it closes. */
@@ -627,7 +629,12 @@ export class PrintComposer {
   /** Steps the preview to a page: drives the map there and captures it. */
   async goToAtlasPage(index: number): Promise<void> {
     const page = this.atlas.pages[index]
-    if (!page || this.atlas.busy) return
+    if (!page) return
+    if (this.atlas.busy) {
+      // Changed while a page is captured (not while a series is made: its settings are fixed then).
+      if (!this.exporting) this.#nextPage = index
+      return
+    }
     this.atlas.busy = true
     this.capturing = true
     this.error = null
@@ -642,6 +649,20 @@ export class PrintComposer {
       this.atlas.busy = false
       this.capturing = false
     }
+    const next = this.#nextPage
+    this.#nextPage = null
+    if (next !== null && this.atlas.active) {
+      this.#dirty = false
+      await this.goToAtlasPage(Math.min(next, this.atlas.count - 1))
+    } else await this.#captureAgain()
+  }
+  #nextPage: number | null = null
+
+  /** True from Stop until the page being made is done. */
+  atlasStopping = $state(false)
+  /** Stops the series being made: nothing is saved. */
+  stopAtlas(): void {
+    if (this.atlas.progress) this.atlasStopping = true
   }
 
   /** A page of the series, as the layout takes it: the page's map and its own blocks, its tokens resolved. */
@@ -655,7 +676,7 @@ export class PrintComposer {
     const { table, chart } = await this.#buildBlocks(this.#scope(l.tablePageFilter, true, viewBounds, page.rowId), this.#scope(l.chartPageFilter, false, viewBounds))
     const ctx: AtlasTokenContext = { name: page.name, pageNumber: page.index + 1, total, properties: page.properties }
     const o = this.options
-    return {
+    const options: LayoutOptions = {
       ...o,
       title: substituteAtlasTokens(o.title, ctx),
       subtitle: substituteAtlasTokens(o.subtitle, ctx),
@@ -669,6 +690,9 @@ export class PrintComposer {
       mapImageWidth: cap.width,
       mapImageHeight: cap.height,
     }
+    // This page's own text (its name, its rows) can need more of a font.
+    await this.ensureFonts(false, charactersOf(options))
+    return options
   }
 
   /** Exports every page: one multi-page PDF, or a PNG for each in a zip. The pages and the settings are those of the click. */
@@ -682,11 +706,16 @@ export class PrintComposer {
     this.atlas.busy = true
     this.error = null
     this.saved = null
+    this.atlasStopping = false
     const tokens = (i: number): AtlasTokenContext => ({ name: pages[i].name, pageNumber: i + 1, total, properties: pages[i].properties })
     const source: AtlasExportSource = {
       total,
       onProgress: (current, of) => (this.atlas.progress = { current, total: of }),
-      optionsForPage: (i) => this.#atlasPageOptions(pages[i], total),
+      optionsForPage: async (i) => {
+        const options = this.atlasStopping ? null : await this.#atlasPageOptions(pages[i], total)
+        if (!options || this.atlasStopping) throw new AtlasStopped()
+        return options
+      },
     }
     try {
       await this.ensureFonts()
@@ -697,11 +726,12 @@ export class PrintComposer {
       const result = await this.#store.savePrintFile(name, file.bytes)
       if (result.saved) this.saved = { location: result.location ?? name, size: file.size, notes: [...this.captureNotes, ...file.notes] }
     } catch (err) {
-      this.error = `The atlas could not be made: ${err instanceof Error ? err.message : String(err)}`
+      if (!(err instanceof AtlasStopped)) this.error = `The atlas could not be made: ${err instanceof Error ? err.message : String(err)}`
     } finally {
       this.exporting = false
       this.atlas.busy = false
       this.atlas.progress = null
+      this.atlasStopping = false
       // The map goes back to where it was, and the preview to the page it shows.
       if (start) camera?.restoreView(start)
       void this.goToAtlasPage(Math.min(this.atlas.index, Math.max(0, this.atlas.count - 1)))

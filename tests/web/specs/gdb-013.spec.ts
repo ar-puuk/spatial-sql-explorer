@@ -179,14 +179,28 @@ test.describe('a geodatabase folder', () => {
     await expect(page.getByRole('gridcell', { name: 'three' })).toBeVisible({ timeout: 30000 })
   })
 
-  test('opening it again is quick: the converted layers are kept in the browser', async ({ page }) => {
+  test('opening it again reads the converted layers kept in the browser: none is converted a second time', async ({ page }) => {
+    /** Every file the browser keeps for converted layers, with the time it was written. */
+    const kept = () =>
+      page.evaluate(async () => {
+        const out: Record<string, number> = {}
+        const walk = async (dir: FileSystemDirectoryHandle, at: string): Promise<void> => {
+          for await (const [name, handle] of (dir as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
+            if (handle.kind === 'directory') await walk(handle as FileSystemDirectoryHandle, `${at}${name}/`)
+            else if (name.endsWith('.fgb')) out[at + name] = (await (handle as FileSystemFileHandle).getFile()).lastModified
+          }
+        }
+        await walk(await navigator.storage.getDirectory(), '')
+        return out
+      })
     await openGdb(page)
+    const before = await kept()
+    expect(Object.keys(before).length).toBeGreaterThan(0)
     await page.reload()
-    const t0 = Date.now()
     await pickFolder(page, fixture('network.gdb'))
     await rendered(page)
     await expect(statusBar(page)).toContainText('6 features')
-    expect(Date.now() - t0).toBeLessThan(15000)
+    expect(await kept()).toEqual(before)
   })
 })
 

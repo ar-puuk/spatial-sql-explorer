@@ -107,10 +107,10 @@ describe('the registry and the estimate (spec 021)', () => {
     expect(estimateCells(h3, 6, extent, 100000, { smooth: 2 })).toBeGreaterThan(none)
     expect(estimateCells(h3, 12, extent, 3, { smooth: 1 })).toBe(3 * diskSize(1))
   })
-  it('the feature size query reads boxes in kilometers (degrees by latitude, other systems as meters)', () => {
+  it('the feature size query reads boxes in kilometers (any other system through longitude and latitude)', () => {
     expect(featureSizeSql('"geom"', 4326)).toContain('111.32')
     expect(featureSizeSql('"geom"', 4326)).toContain('cos(radians(')
-    expect(featureSizeSql('"geom"', 32612)).toContain('/ 1000.0')
+    expect(featureSizeSql('"geom"', 32612)).toContain("ST_Transform(\"geom\", 'EPSG:32612', 'EPSG:4326'")
     expect(featureSizeSql('"geom"', 4326)).toContain('LIMIT 5000')
   })
 })

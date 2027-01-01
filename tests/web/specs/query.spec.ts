@@ -73,7 +73,7 @@ test('Reset restores the original view: query, rows, extent and style (US3, FR-0
   await page.getByRole('button', { name: 'Reset to the original view' }).click()
   await expect(editor(page)).toHaveText('SELECT * FROM world_boundaries')
   expect(await rowCount(page)).toBe(180)
-  await expect(page.locator('.drawer-header .count')).toHaveText('180 rows · 179 mapped')
+  await expect(page.locator('.drawer-header .count')).toHaveText('180 features')
   await expect(page.locator('.maplibregl-ctrl-scale')).toHaveText(initialScale ?? '')
   await page.getByRole('button', { name: 'Style', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Layer style' }).getByRole('button', { name: 'Fill', exact: true })).toHaveCSS('background-color', 'rgb(63, 143, 168)')

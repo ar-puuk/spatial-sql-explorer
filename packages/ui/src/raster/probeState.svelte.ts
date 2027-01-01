@@ -38,7 +38,11 @@ export function createProbeState(getHandle: () => RasterHandle | null, getBands:
 
   async function profile(shape: DrawnShape, mine: number): Promise<void> {
     const handle = getHandle()
-    if (!handle || shape.geometry.type !== 'LineString') return
+    if (!handle) return
+    if (shape.geometry.type !== 'LineString') {
+      set('profile', { kind: 'profile', shapeId: shape.id, status: 'error', message: 'A profile is read along a line: draw a line.' })
+      return
+    }
     const samples = profileSamples(shape.geometry.coordinates, cellMeters(handle.facts))
     const bands = getBands()
     if (samples.points.length < 2) {
@@ -57,7 +61,11 @@ export function createProbeState(getHandle: () => RasterHandle | null, getBands:
 
   async function area(shape: DrawnShape, mine: number): Promise<void> {
     const handle = getHandle()
-    if (!handle || shape.geometry.type !== 'Polygon') return
+    if (!handle) return
+    if (shape.geometry.type !== 'Polygon') {
+      set('area', { kind: 'area', shapeId: shape.id, status: 'error', message: 'Statistics are read inside an area: draw an area.' })
+      return
+    }
     const outer = shape.geometry.coordinates[0] ?? []
     if (outer.length < 4) {
       set('area', { kind: 'area', shapeId: shape.id, status: 'error', message: 'An area needs at least three corners.' })

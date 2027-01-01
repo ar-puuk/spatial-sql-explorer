@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test, expect, type Page } from '@playwright/test'
 import { binQuerySql, type BinSpec } from '../../../packages/core/src/grid/binSql'
-import { choose, editor, exportDialog, exportVia, fixture, inspectParquet, openFile, openQueryPanel, rowCount, runQuery, setQuery, writeParcels } from './helpers'
+import { choose, editor, exportDialog, exportVia, fixture, inspectParquet, openFile, openQueryPanel, rowCount, runQuery, setQuery, writeParcels, needsA5 } from './helpers'
 
 type Row = Record<string, unknown>
 
@@ -25,6 +25,7 @@ const num = (v: unknown): number => Number(v)
 
 test.describe('Bin into cells in the engine (spec 017)', () => {
   test('counts add up to the rows with a location, for H3 and for A5 (SC-2), and every cell is valid', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     const run = await openEngine(page)
     await run(
@@ -80,6 +81,7 @@ test.describe('Bin into cells in the engine (spec 017)', () => {
   })
 
   test('A5 cells have the same area at 10 and at 60 degrees north (SC-3); H3 cells do not', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     const run = await openEngine(page)
     await run(`CREATE OR REPLACE TEMP TABLE pts AS SELECT ST_Point(8, 10) AS geom UNION ALL SELECT ST_Point(8, 60)`)
@@ -99,6 +101,7 @@ test.describe('Bin into cells in the engine (spec 017)', () => {
   })
 
   test('cells across the date line are valid polygons within the world, split in two', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     const run = await openEngine(page)
     await run(
@@ -132,6 +135,7 @@ test.describe('Bin into cells in the engine (spec 017)', () => {
   })
 
   test('the cells holding the poles are caps that contain the pole (H3 and A5)', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     const run = await openEngine(page)
     await run(`CREATE OR REPLACE TEMP TABLE pts AS SELECT ST_Point(10, 89.99) AS geom UNION ALL SELECT ST_Point(10, -89.99)`)
@@ -223,6 +227,7 @@ test.describe('Bin into cells dialog (spec 017)', () => {
   })
 
   test('A5 starts from its own size, and Esc puts back the original view and query', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     await openFile(page, fixture('crashes.geojson'))
     const before = Number(await rendered(page))
@@ -349,6 +354,7 @@ test.describe('Bin into cells dialog (spec 017)', () => {
   })
 
   test('the size and the estimate follow the resolution, and the sizes use the Measure tool\'s units', async ({ page }) => {
+    needsA5()
     test.setTimeout(120000)
     await openFile(page, fixture('crashes.geojson'))
     await page.getByRole('button', { name: 'Bin into cells…' }).click()
@@ -536,6 +542,7 @@ test.describe('Reading a cell (spec 017)', () => {
 
 // The dialog remembers the grid system and the kind of measure that was kept.
 test('the last grid system and measure are remembered for the next bin', async ({ page, context }) => {
+  needsA5()
   test.setTimeout(120000)
   await openFile(page, fixture('crashes.geojson'))
   await page.getByRole('button', { name: 'Bin into cells…' }).click()

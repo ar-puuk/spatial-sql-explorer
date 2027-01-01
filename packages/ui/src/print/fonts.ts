@@ -71,6 +71,18 @@ export function neededBlocks(blocks: FaceBlock[], text: string): FaceBlock[] {
   return blocks.filter((b) => b.subset === 'latin' || b.subset === 'latin-ext' || rangeCovers(b.unicodeRange, text))
 }
 
+/** The different characters of every text in the layout (titles, the legend, the table, the chart, ...), in order. */
+export function charactersOf(options: object): string {
+  const found = new Set<string>()
+  const visit = (value: unknown): void => {
+    if (typeof value === 'string') for (const ch of value) found.add(ch)
+    else if (Array.isArray(value)) value.forEach(visit)
+    else if (value && Object.getPrototypeOf(value) === Object.prototype) Object.values(value).forEach(visit)
+  }
+  visit({ ...options, mapImage: null })
+  return [...found].sort().join('')
+}
+
 /** The Google families a set of styles asks for. */
 export function googleFamiliesOf(styles: (PrintTextStyle | undefined)[]): string[] {
   return [...new Set(styles.map((s) => s?.family.trim() ?? '').filter((f) => f && isGoogleFamily(f)))]

@@ -9,8 +9,8 @@
 //   positions, exact min/max;
 // - class counts: one exact CASE aggregation.
 // Pure builders; tests in tests/core/stats-sql.test.ts.
-import { quoteIdent } from '../query/util.js'
-import { JENKS_EXACT_LIMIT } from '../style/classify.js'
+import { isTemporalType, quoteIdent, quoteLiteral } from '../query/util.js'
+import { JENKS_EXACT_LIMIT, quantilePosition } from '../style/classify.js'
 
 /** Results up to this many rows are styled from their fetched values (exactly spec 003). */
 export const STYLE_VALUES_CAP = JENKS_EXACT_LIMIT
@@ -19,9 +19,24 @@ export const STYLE_VALUES_CAP = JENKS_EXACT_LIMIT
 export const TOP_CATEGORIES = 1_000
 
 /** A value's category in SQL, like `toCategory`: its text form; NULL and '' have none. */
-export function categorySql(column: string): string {
-  const c = quoteIdent(column)
+export function categorySql(column: string, type = ''): string {
+  // A FLOAT reaches the map as the double nearest to it (0.1 is 0.10000000149011612).
+  const c = /^(FLOAT|REAL)\b/i.test(type) ? `CAST(${quoteIdent(column)} AS DOUBLE)` : quoteIdent(column)
   return `nullif(CAST(${c} AS VARCHAR), '')`
+}
+
+/** Types whose text in the engine can differ from the map's (`String()` of the number): '1.0' and '1.50' against '1' and '1.5'. */
+const FRACTIONAL = /^(FLOAT|REAL|DOUBLE|DECIMAL|NUMERIC)\b(?!.*\[)/i
+
+/**
+ * The engine's text for a category as the map and the small-result path write it. A number whose digits a double
+ * can't hold stays as it is, as `decodeDecimal` leaves it.
+ */
+export function categoryKey(text: string, type: string): string {
+  if (!FRACTIONAL.test(type)) return text
+  const n = Number(text)
+  if (!Number.isFinite(n)) return text
+  return /^(DECIMAL|NUMERIC)/i.test(type) && !Number.isSafeInteger(Number(text.replace('.', ''))) ? text : String(n)
 }
 
 /** A value as a number in SQL, like `toNumber`: numbers and numeric text; everything else NULL. */
@@ -35,15 +50,20 @@ export function columnValuesSql(relation: string, column: string): string {
   return `SELECT ${quoteIdent(column)} AS v FROM ${relation}`
 }
 
-/** Spec 009: every value of several columns in one pass, in row order (column i as `v<i>`). */
-export function columnsValuesSql(relation: string, columns: readonly string[]): string {
-  return `SELECT ${columns.map((c, i) => `${quoteIdent(c)} AS v${i}`).join(', ')} FROM ${relation}`
+/**
+ * Spec 009: every value of several columns in one pass, in row order (column i as `v<i>`). Dates and times are text,
+ * as the map has them: as they are, they arrive as milliseconds and match nothing.
+ */
+export function columnsValuesSql(relation: string, columns: readonly string[], types: ReadonlyArray<{ name: string; type: string }> = []): string {
+  const value = (c: string): string => (isTemporalType(types.find((t) => t.name === c)?.type ?? '') ? `CAST(${quoteIdent(c)} AS VARCHAR)` : quoteIdent(c))
+  return `SELECT ${columns.map((c, i) => `${value(c)} AS v${i}`).join(', ')} FROM ${relation}`
 }
 
-/** The most frequent categories, most frequent first (ties alphabetical); `also` adds manual values. */
-export function topCategoriesSql(relation: string, column: string, also: string[] = []): string {
-  const extra = also.length ? ` OR cat IN (${also.map((v) => `'${v.replace(/'/g, "''")}'`).join(', ')})` : ''
-  return `SELECT cat, n FROM (SELECT cat, count(*) AS n, row_number() OVER (ORDER BY count(*) DESC, cat) AS r FROM (SELECT ${categorySql(column)} AS cat FROM ${relation}) WHERE cat IS NOT NULL GROUP BY cat) WHERE r <= ${TOP_CATEGORIES}${extra} ORDER BY n DESC, cat`
+/** The most frequent categories, most frequent first (ties alphabetical); `also` adds manual values. Read each `cat` through `categoryKey`. */
+export function topCategoriesSql(relation: string, column: string, also: string[] = [], type = ''): string {
+  const fractional = FRACTIONAL.test(type)
+  const extra = also.length ? ` OR ${fractional ? 'TRY_CAST(cat AS DOUBLE)' : 'cat'} IN (${also.map((v) => (fractional ? `TRY_CAST(${quoteLiteral(v)} AS DOUBLE)` : quoteLiteral(v))).join(', ')})` : ''
+  return `SELECT cat, n FROM (SELECT cat, count(*) AS n, row_number() OVER (ORDER BY count(*) DESC, cat) AS r FROM (SELECT ${categorySql(column, type)} AS cat FROM ${relation}) WHERE cat IS NOT NULL GROUP BY cat) WHERE r <= ${TOP_CATEGORIES}${extra} ORDER BY n DESC, cat`
 }
 
 /** Distinct categories, non-null rows and nulls of the column. */
@@ -82,8 +102,8 @@ export function evenPositions(n: number, m: number): number[] {
 export function quantilePositions(n: number, k: number): number[] {
   const out: number[] = []
   for (let i = 1; i < k; i++) {
-    const a = (i / k) * (n - 1)
-    out.push(Math.floor(a), Math.min(Math.floor(a) + 1, n - 1))
+    const { lo, hi } = quantilePosition(n, k, i)
+    out.push(lo, hi)
   }
   return out
 }

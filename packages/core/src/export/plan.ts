@@ -98,6 +98,7 @@ const BIG_INT = /^(BIGINT|HUGEINT|UBIGINT|UHUGEINT|INT8|LONG)$/i
 const HUGE_INT = /^(HUGEINT|UHUGEINT)$/i
 const DATE_TIME = /^(DATE|TIME|TIMESTAMP|TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ|TIMESTAMP_[A-Z]+|INTERVAL)\b/i
 const NESTED = /(\[\]|^STRUCT\(|^MAP\(|^UNION\(|^LIST|^JSON$)/i
+const FRACTIONAL = /\b(FLOAT|DOUBLE|REAL)\b/i
 const BINARY = /^(BLOB|BYTEA|BINARY|VARBINARY)$/i
 
 const quoted = (names: string[]): string => names.map((n) => `"${n}"`).join(', ')
@@ -147,6 +148,17 @@ function typeNotices(format: ExportFormatId, columns: Array<{ name: string; type
   }
   return out
 }
+
+/** JSON has no NaN or infinity: such a number is written as null. */
+const finiteSql = (id: string): string => `CASE WHEN isfinite(${id}) THEN ${id} END`
+/**
+ * A nested value (a list, a struct) as JSON text. The engine writes a NaN inside it as a bare `NaN`, which no reader takes:
+ * the text is cut into strings, such words and the rest, and the words become null.
+ */
+const nestedJsonSql = (id: string, type: string): string =>
+  FRACTIONAL.test(type)
+    ? `array_to_string(list_transform(regexp_extract_all(CAST(to_json(${id}) AS VARCHAR), '"(?:[^"\\\\]|\\\\.)*"|-?NaN|-?Infinity|[^"NI-]+|-|N|I'), _t -> CASE WHEN _t IN ('NaN', '-NaN', 'Infinity', '-Infinity') THEN 'null' ELSE _t END), '')::JSON`
+    : `to_json(${id})`
 
 export function planExport(request: ExportRequest, ctx: ExportPlanContext): ExportPlan {
   const { facts, layer } = ctx
@@ -203,19 +215,25 @@ export function planExport(request: ExportRequest, ctx: ExportPlanContext): Expo
   // take as is (measured: GDAL refuses HUGEINT and INTERVAL; nested values go
   // as JSON text, blobs as base64, as the JS writers did).
   const engineWriter = fmt.writer === 'gdal' || fmt.writer === 'excel'
+  /** The column as the engine's own JSON writer may write it. */
+  const jsonSafe = (c: { name: string; type: string }): string => {
+    const [id, type] = [quoteIdent(c.name), c.type.trim()]
+    if (!FRACTIONAL.test(type)) return id
+    return NESTED.test(type) ? nestedJsonSql(id, type) : finiteSql(id)
+  }
   const column = (c: { name: string; type: string }): string => {
     const id = quoteIdent(c.name)
     if (engineWriter) {
       const type = c.type.trim()
       const as = (expr: string): string => `${expr} AS ${id}`
-      if (NESTED.test(type)) return as(`CAST(to_json(${id}) AS VARCHAR)`)
+      if (NESTED.test(type)) return as(`CAST(${nestedJsonSql(id, type)} AS VARCHAR)`)
       if (BINARY.test(type)) return as(`base64(${id})`)
       if (fmt.writer === 'gdal' && (HUGE_INT.test(type) || /^INTERVAL/i.test(type))) return as(`CAST(${id} AS VARCHAR)`)
       return id
     }
-    if (!jsWriter) return id
     const type = c.type.trim()
-    if (NESTED.test(type)) return `to_json(${id}) AS ${quoteIdent(GEOJSON_JSON_PREFIX + c.name)}`
+    if (!jsWriter) return format === 'json' ? `${jsonSafe(c)} AS ${id}` : id
+    if (NESTED.test(type)) return `${nestedJsonSql(id, type)} AS ${quoteIdent(GEOJSON_JSON_PREFIX + c.name)}`
     if (DATE_TIME.test(type)) return `CAST(${id} AS VARCHAR) AS ${id}`
     if (BINARY.test(type)) return `base64(${id}) AS ${id}`
     if (/^(HUGEINT|UHUGEINT)$/i.test(type)) return `CAST(${id} AS VARCHAR) AS ${id}`
@@ -245,7 +263,8 @@ export function planExport(request: ExportRequest, ctx: ExportPlanContext): Expo
     else if (format === 'csv' && csvGeometry === 'xy') {
       const taken = new Set(columns.map((c) => c.name.toLowerCase()))
       const [x, y] = taken.has('x') || taken.has('y') ? [`${g}_x`, `${g}_y`] : ['x', 'y']
-      select.push(`${valid(`ST_X(${projected})`)} AS ${quoteIdent(x)}, ${valid(`ST_Y(${projected})`)} AS ${quoteIdent(y)}`)
+      // ST_X refuses a multipoint: its center, which for one point is that point.
+      select.push(`${valid(`ST_X(ST_Centroid(${projected}))`)} AS ${quoteIdent(x)}, ${valid(`ST_Y(ST_Centroid(${projected}))`)} AS ${quoteIdent(y)}`)
     } else select.push(`${valid(`ST_AsText(${projected})`)} AS ${col}`)
 
     if (output === 'custom' && customCode !== (resultCrs?.srid ?? 4326)) notices.push(`Coordinates are reprojected from ${resultCrs?.label ?? 'EPSG:4326 (WGS84)'} to EPSG:${customCode}.`)
@@ -274,7 +293,7 @@ export function planExport(request: ExportRequest, ctx: ExportPlanContext): Expo
   // line): each row is shaped as a Feature in SQL (spec 008, DuckDB first).
   const selectList =
     format === 'geojsonseq'
-      ? `'Feature' AS "type", ${columns.length ? `struct_pack(${columns.map((c) => `${quoteIdent(c.name)} := ${quoteIdent(c.name)}`).join(', ')})` : 'NULL'} AS properties, ${
+      ? `'Feature' AS "type", ${columns.length ? `struct_pack(${columns.map((c) => `${quoteIdent(c.name)} := ${jsonSafe(c)}`).join(', ')})` : 'NULL'} AS properties, ${
           g ? `CASE WHEN ${quoteIdent(g)} IS NOT NULL AND ST_IsValid(${quoteIdent(g)}) THEN ST_AsGeoJSON(${output === 'result' || targetSrid === null ? quoteIdent(g) : reprojectSql(quoteIdent(g), resultCrs?.srid ?? null, targetSrid)})::JSON END` : 'NULL'
         } AS geometry`
       : select.join(', ') || '*'

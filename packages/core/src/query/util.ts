@@ -1,6 +1,7 @@
 // Small helpers shared by openFile and the query pipeline.
 import type { AsyncDuckDBConnection } from '@duckdb/duckdb-wasm'
 import type { Feature, GeometryType } from '../models.js'
+import { decimalDecoders, type ArrowField } from './decimals.js'
 
 export function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`
@@ -77,7 +78,7 @@ export const yieldToUi = (): Promise<void> => new Promise((resolve) => setTimeou
 /**
  * Runs `sql` through the streaming API, the only one a cancel can interrupt
  * on the single-threaded build (spec 002 research §1), calling `onBatch`
- * with plain JS rows. A cancel requested between batches stops the stream.
+ * with plain JS rows (decimals decoded). A cancel requested between batches stops the stream.
  */
 export async function streamRows(
   conn: AsyncDuckDBConnection,
@@ -95,7 +96,11 @@ export async function streamRows(
   try {
     for await (const batch of reader) {
       if (isCancelled()) throw new QueryCancelledError()
-      if (onBatch) await onBatch(batch.toArray().map((row) => row.toJSON() as Record<string, unknown>))
+      if (!onBatch) continue
+      const rows = batch.toArray().map((row) => row.toJSON() as Record<string, unknown>)
+      const decoders = decimalDecoders(batch.schema.fields as unknown as ArrowField[])
+      if (decoders) for (const row of rows) for (const [name, decode] of decoders) row[name] = decode(row[name])
+      await onBatch(rows)
     }
   } catch (err) {
     if (isCancelled() || err instanceof QueryCancelledError) throw new QueryCancelledError()

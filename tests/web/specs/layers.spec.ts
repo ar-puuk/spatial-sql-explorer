@@ -18,7 +18,7 @@ test('a GeoPackage with three layers: listed, switched, and queryable by name', 
   await expect(options.nth(1)).toHaveText('city points, Point, 3')
   await expect(options.nth(2)).toHaveText('lookup_table, table, 3')
   await expect(layerPicker(page)).toHaveValue('countries')
-  await expect(statusBar(page)).toContainText('179 features')
+  await expect(statusBar(page)).toContainText('180 features')
 
   // Style the countries, switch to the points: under 2 s (SC-009), with their own facts.
   await page.getByRole('button', { name: 'Style', exact: true }).click()
@@ -35,7 +35,7 @@ test('a GeoPackage with three layers: listed, switched, and queryable by name', 
 
   // Back to the countries: their style comes back.
   await layerPicker(page).selectOption('countries')
-  await expect(statusBar(page)).toContainText('179 features')
+  await expect(statusBar(page)).toContainText('180 features')
   await expect(page.getByRole('region', { name: 'Legend' })).toContainText('categories')
 
   // Every layer is a table in SQL, named <file>.<layer> (user decision 2026-10-14).

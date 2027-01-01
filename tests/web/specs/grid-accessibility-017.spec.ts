@@ -2,7 +2,7 @@
 // and by keyboard alone: every control reachable, Esc closes and puts focus back where it came from.
 import { test, expect, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
-import { choose, fixture, openFile, openQueryPanel, writeParcels } from './helpers'
+import { choose, fixture, openFile, openQueryPanel, writeParcels, needsA5 } from './helpers'
 
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Bin into cells' })
 
@@ -14,6 +14,7 @@ async function audit(page: Page, state: string): Promise<void> {
 
 for (const scheme of ['light', 'dark'] as const) {
   test(`axe: no violations in the Bin into cells dialog (${scheme})`, async ({ page }) => {
+    needsA5()
     test.setTimeout(180000)
     await page.emulateMedia({ colorScheme: scheme })
     await openFile(page, writeParcels(2000, 'parcels-bin-a11y.geojson'))

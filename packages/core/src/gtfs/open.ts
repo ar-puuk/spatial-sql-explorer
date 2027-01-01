@@ -13,7 +13,7 @@ import type { FileLayer } from '../source/layers.js'
 import type { FileSqlNames } from '../sql/names.js'
 import { csvHeader } from './detect.js'
 import { fullZip, readStopTimes, splitFeed, tripsLackShapes } from './feed.js'
-import { feedCountsSql, gtfsLayerNames, routesReaderSql, routesViewSql, servedTableSql, stopsSelectSql, stopsViewSql, tableViewSql, type GtfsInventory } from './sql.js'
+import { feedCountsSql, gtfsLayerNames, missingGtfsColumns, routesReaderSql, routesViewSql, servedTableSql, stopsSelectSql, stopsViewSql, tableViewSql, type GtfsInventory } from './sql.js'
 import { gtfsDefaultStyle } from './style.js'
 import type { LayerStyle } from '../style/model.js'
 import { testOverrides } from '../source/readModes.js'
@@ -53,7 +53,9 @@ const brief = (err: unknown): string => (err instanceof Error ? err.message : St
 export async function openGtfsFeed(zip: Uint8Array, root: string, fileName: string, host: GdbHost | undefined, options: GdbCallOptions = {}): Promise<GtfsOpened> {
   const parts = await splitFeed(zip, root)
   const hasShapes = 'shapes.txt' in parts.tables
-  const tripsHaveShapeId = csvHeader(parts.tables['trips.txt'].subarray(0, 8192)).includes('shape_id')
+  const header = (table: string): string[] => csvHeader(parts.tables[table].subarray(0, 8192))
+  const tripsHaveShapeId = header('trips.txt').includes('shape_id')
+  const missing = missingGtfsColumns(header('routes.txt'), header('stops.txt'))
   const needTrips = !hasShapes || tripsLackShapes(parts.tables['trips.txt'])
   const stopTimes = readStopTimes(zip, parts.stopTimesEntry)
   const file = (name: string, bytes: Uint8Array): { name: string; bytes: Uint8Array } => ({ name: `se-gtfs-${name}`, bytes })
@@ -91,13 +93,13 @@ export async function openGtfsFeed(zip: Uint8Array, root: string, fileName: stri
     const primary = hasShapes ? 'shapes_geom' : 'trips'
     const first = file(`${primary}.fgb`, converted[primary])
     const sidecars = [...wanted.filter((l) => l !== primary).map((l) => file(`${l}.fgb`, converted[l])), ...tableFiles]
-    const inventory: GtfsInventory = { tables, geometry: wanted, mode: 'gdal', tripsHaveShapeId }
+    const inventory: GtfsInventory = { tables, geometry: wanted, mode: 'gdal', tripsHaveShapeId, missing }
     return finish({ kind: 'bytes', name: first.name, size: first.bytes.byteLength, bytes: first.bytes, sidecars, styleSidecar: null }, inventory, { mode: 'gdal', readerProblem: null })
   }
 
   // No GDAL: the file opened is an empty placeholder (nothing reads it), and the geometry is SQL.
   const placeholder = file('none.fgb', new Uint8Array(0))
-  const inventory: GtfsInventory = { tables, geometry: [], mode: 'sql', tripsHaveShapeId }
+  const inventory: GtfsInventory = { tables, geometry: [], mode: 'sql', tripsHaveShapeId, missing }
   return finish({ kind: 'bytes', name: placeholder.name, size: 0, bytes: placeholder.bytes, sidecars: tableFiles, styleSidecar: null }, inventory, { mode: 'sql', readerProblem: problem })
 }
 
@@ -128,8 +130,8 @@ export async function describeGtfsFeed(conn: AsyncDuckDBConnection, gtfs: GtfsOp
 }
 
 /** Before the layers are read: which routes serve each stop (one pass over `stop_times.txt`). */
-export async function prepareGtfs(conn: AsyncDuckDBConnection): Promise<void> {
-  await conn.query(servedTableSql())
+export async function prepareGtfs(conn: AsyncDuckDBConnection, inventory: GtfsInventory): Promise<void> {
+  await conn.query(servedTableSql(inventory))
 }
 
 /** The feed's SQL schema: the layer that is not open, and every other table, beside the open layer (which `openFile` creates as `layer`). */

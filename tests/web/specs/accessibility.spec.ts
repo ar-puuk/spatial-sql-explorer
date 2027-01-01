@@ -480,9 +480,10 @@ for (const scheme of ['light', 'dark'] as const) {
     const dialog = page.getByRole('dialog', { name: 'Print map' })
     await expect(dialog.getByRole('button', { name: 'Export PNG' })).toBeEnabled({ timeout: 30000 })
     await audit(page, 'composer: open')
-    for (const name of ['Attribute table', 'Chart', 'Colorbar', 'Custom legend', 'Info block (title block)', 'Footer text', 'Page border']) {
+    for (const name of ['Attribute table', 'Chart', 'Colorbar', 'Custom legend', 'Info block (title block)', 'Page border']) {
       await dialog.getByRole('switch', { name, exact: true }).click()
     }
+    await dialog.getByRole('textbox', { name: /footer/i }).first().fill('A footer')
     await audit(page, 'composer: every element on')
     await dialog.getByRole('switch', { name: 'Generate a multi-page map series' }).click()
     await expect(dialog.getByRole('region', { name: 'Atlas' }).getByRole('status')).toContainText(/\d+ pages/, { timeout: 20000 })
