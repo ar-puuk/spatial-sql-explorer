@@ -6,7 +6,7 @@ name: Package and publish the VS Code extension
 # "publish" ticked (Actions > this workflow > Run workflow), as in omx-viewer.
 # Secrets: VSCE_PAT (Marketplace), OVSX_PAT (Open VSX). A publish run also
 # creates the GitHub Release for the version's tag (notes from CHANGELOG.md,
-# the .vsix attached); push the tag first.
+# the .vsix attached); push the tag first. A store that already has the version is skipped, so a run that failed halfway can be repeated.
 # A pre-release (tick "prerelease" as well): the .vsix is packaged with vsce's
 # --pre-release, so the Marketplace lists it as a pre-release, Open VSX is told so,
 # and the GitHub Release is marked a pre-release. The Marketplace's convention is an
@@ -105,13 +105,13 @@ jobs:
 
       - name: Publish to the VS Code Marketplace
         working-directory: apps/vscode-ext
-        run: npx --no-install vsce publish --packagePath spatial-explorer.vsix
+        run: npx --no-install vsce publish --skip-duplicate --packagePath spatial-explorer.vsix
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
       - name: Publish to Open VSX
         working-directory: apps/vscode-ext
-        run: npx --no-install ovsx publish spatial-explorer.vsix ${{ inputs.prerelease && '--pre-release' || '' }}
+        run: npx --no-install ovsx publish spatial-explorer.vsix --skip-duplicate ${{ inputs.prerelease && '--pre-release' || '' }}
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
