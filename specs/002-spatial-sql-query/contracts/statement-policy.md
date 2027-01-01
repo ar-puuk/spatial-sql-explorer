@@ -38,7 +38,8 @@ export function classifyStatement(text: string, protectedNames: string[]): State
   after the CTE list is one of `INSERT UPDATE DELETE MERGE COPY CREATE DROP
   ALTER`.
 - **`utility`**: the leading keyword is `DESCRIBE`, `SHOW`, `SUMMARIZE` or
-  `EXPLAIN` (`EXPLAIN ANALYZE` included).
+  `EXPLAIN` (`EXPLAIN ANALYZE` included) of a
+  statement that is itself allowed and only reads: `EXPLAIN ANALYZE` runs it.
 - **`tempDdl`**:
   - `CREATE [OR REPLACE] (TEMP|TEMPORARY) (TABLE|VIEW) [IF NOT EXISTS] <name> …`
   - `DROP (TABLE|VIEW) [IF EXISTS] <name>`

@@ -46,6 +46,15 @@ test.describe('a style file beside the data', () => {
   })
 })
 
+test('EXPLAIN explains a query, and runs nothing else', async ({ page }) => {
+  await openFile(page, roads, '?e2e=1')
+  await runQuery(page, 'EXPLAIN ANALYZE DELETE FROM __se_source WHERE __se_rowid > 5')
+  await expect(page.getByText("Spatial Explorer doesn't modify data").first()).toBeVisible()
+  expect(await e2e(page, 'runRaw', 'SELECT count(*)::INTEGER AS n FROM layer')).toEqual([{ n: ROADS }])
+  await runQuery(page, 'EXPLAIN ANALYZE SELECT count(*) FROM layer')
+  await expect(grid(page)).toContainText('explain_value')
+})
+
 test.describe('totals and decimals', () => {
   test('a sum of integers and a DECIMAL column are numbers in the table', async ({ page }) => {
     await openFile(page, roads, '?e2e=1')

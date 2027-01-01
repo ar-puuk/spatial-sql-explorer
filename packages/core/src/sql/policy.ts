@@ -19,6 +19,7 @@ export const REFUSAL = {
   modify: "Spatial Explorer doesn't modify data. Create a temp table from a query instead.",
   export: "Exporting results isn't available yet.",
   extensions: "Extensions and other databases can't be used here.",
+  explain: 'EXPLAIN works on queries here, like EXPLAIN SELECT …',
   unsupported: "This statement isn't supported in Spatial Explorer.",
 } as const
 
@@ -32,7 +33,8 @@ export function unknownKeywordReason(word: string): string {
 }
 
 const QUERY_STARTS = new Set(['SELECT', 'FROM', 'VALUES', 'TABLE', 'PIVOT', 'UNPIVOT'])
-const UTILITY_STARTS = new Set(['DESCRIBE', 'SHOW', 'SUMMARIZE', 'EXPLAIN'])
+const UTILITY_STARTS = new Set(['DESCRIBE', 'SHOW', 'SUMMARIZE'])
+const EXPLAIN_OPTIONS = new Set(['ANALYZE', 'ANALYSE', 'VERBOSE', 'FORMAT'])
 const MODIFY = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'ALTER', 'TRUNCATE'])
 const EXPORT = new Set(['COPY', 'EXPORT'])
 const EXTENSIONS = new Set(['INSTALL', 'LOAD', 'ATTACH', 'DETACH', 'USE', 'FORCE'])
@@ -66,8 +68,28 @@ function readName(tokens: Token[], i: number): { name: string; next: number } | 
   return name === null ? null : { name, next: j }
 }
 
+/**
+ * EXPLAIN ANALYZE runs the statement it explains, so that statement has to be
+ * one that only reads. `rest` is what follows the word EXPLAIN.
+ */
+function classifyExplained(rest: Token[], protectedNames: string[]): StatementClass {
+  const word = (i: number): string => (rest[i]?.type === 'word' ? rest[i].text.toUpperCase() : '')
+  let i = 0
+  // `EXPLAIN (ANALYZE, FORMAT json) …`: options, unlike the parenthesis that opens a query.
+  if (rest[0]?.type === 'lparen' && EXPLAIN_OPTIONS.has(word(1))) {
+    while (i < rest.length && rest[i].type !== 'rparen') i++
+    i++
+  } else while (EXPLAIN_OPTIONS.has(word(i))) i++
+  const explained = classifyTokens(rest.slice(i), protectedNames)
+  if (!explained.allowed) return explained
+  return explained.kind === 'tempDdl' ? refuse(REFUSAL.explain) : { allowed: true, kind: 'utility' }
+}
+
 export function classifyStatement(text: string, protectedNames: string[]): StatementClass {
-  const tokens = tokenize(text)
+  return classifyTokens(tokenize(text), protectedNames)
+}
+
+function classifyTokens(tokens: Token[], protectedNames: string[]): StatementClass {
   const upper = (i: number): string => (tokens[i]?.type === 'word' ? tokens[i].text.toUpperCase() : '')
 
   // `(SELECT 1) UNION (SELECT 2)`: look past leading parentheses.
@@ -78,6 +100,7 @@ export function classifyStatement(text: string, protectedNames: string[]): State
 
   if (QUERY_STARTS.has(head)) return { allowed: true, kind: 'query' }
   if (UTILITY_STARTS.has(head)) return { allowed: true, kind: 'utility' }
+  if (head === 'EXPLAIN') return classifyExplained(tokens.slice(first + 1), protectedNames)
 
   if (head === 'WITH') {
     let depth = 0
