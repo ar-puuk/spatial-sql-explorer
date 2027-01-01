@@ -55,9 +55,9 @@ test('no engine downloads beyond the pinned files', async ({ page }) => {
   await page.locator('.canvas-host[data-rendered-features]').waitFor({ state: 'attached', timeout: 60000 })
   const files = [...new Set(engine.map((p) => p.split('/').pop()))].sort()
   expect(files).toEqual([
-    'a5.duckdb_extension.wasm',
-    'duckdb-browser-base.worker.js',
+    ...(HAS_A5 ? ['a5.duckdb_extension.wasm'] : []),
     'duckdb-base.wasm',
+    'duckdb-browser-base.worker.js',
     'excel.duckdb_extension.wasm',
     'fts.duckdb_extension.wasm',
     'h3.duckdb_extension.wasm',
@@ -82,8 +82,8 @@ test('after the first start, the engine starts with the download servers unreach
   await page.locator('.canvas-host[data-rendered-features]').waitFor({ state: 'attached', timeout: 60000 })
   await expect.poll(() => cachedNames(page)).toEqual([
     ...(HAS_A5 ? ['a5.duckdb_extension.wasm'] : []),
-    'duckdb-browser-base.worker.js',
     'duckdb-base.wasm',
+    'duckdb-browser-base.worker.js',
     'excel.duckdb_extension.wasm',
     'fts.duckdb_extension.wasm',
     'h3.duckdb_extension.wasm',
