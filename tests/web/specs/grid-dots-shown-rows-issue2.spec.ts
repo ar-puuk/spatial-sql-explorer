@@ -121,9 +121,14 @@ test.describe('Dot density of a query result (issue 2)', () => {
     await expect(dialog(page).getByText('About 700 dots')).toBeVisible()
     await expect(dialog(page).getByRole('alert')).toHaveCount(0)
     await dialog(page).getByRole('button', { name: 'Keep' }).click()
-    const sql = (await editor(page).innerText()).trim()
-    const [row] = await raw(page, `SELECT count(*)::DOUBLE AS n FROM (${sql})`)
-    expect(Number(row.n)).toBe(700)
+    // Keep runs the changed query first: the editor shows it a moment later.
+    await expect
+      .poll(async () => {
+        const sql = (await editor(page).innerText()).trim()
+        const [row] = await raw(page, `SELECT count(*)::DOUBLE AS n FROM (${sql})`)
+        return Number(row.n)
+      })
+      .toBe(700)
   })
 
   test('with the layer itself shown, every district has dots', async ({ page }) => {

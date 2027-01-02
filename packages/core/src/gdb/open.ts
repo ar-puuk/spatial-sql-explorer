@@ -91,8 +91,10 @@ export function placeholderViewSql(sqlName: string, layer: GdbLayerInfo): string
  * A table without shapes comes back from the reader with an empty `geom` column; it is left out.
  */
 export function convertedViewSql(sqlName: string, path: string, spatial = true): string {
-  const dropped = spatial ? `c <> 'OGC_FID'` : `c NOT IN ('OGC_FID', 'geom')`
-  return `CREATE OR REPLACE VIEW ${sqlName} AS SELECT COLUMNS(lambda c: ${dropped}) FROM ST_Read(${quoteLiteral(path)})`
+  const dropped = spatial ? `c <> 'OGC_FID'` : `c NOT IN ('OGC_FID', 'geom', 'wkb_geometry')`
+  // DuckDB 2 fails to decode the missing geometries ("Unexpected end of binary data"): that column is read as it is, and dropped.
+  const options = spatial ? '' : ', keep_wkb := true'
+  return `CREATE OR REPLACE VIEW ${sqlName} AS SELECT COLUMNS(lambda c: ${dropped}) FROM ST_Read(${quoteLiteral(path)}${options})`
 }
 
 /**

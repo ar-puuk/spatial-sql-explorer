@@ -41,7 +41,7 @@ suite('Spec 008: the engine’s local copy in VS Code', () => {
     await waitForPrefetch()
     const { dir, downloaded } = await engine()
     const files = fs.readdirSync(dir).filter((f) => !f.endsWith('.part')).sort()
-    for (const name of ['duckdb-browser-eh.worker.js', 'duckdb-eh.wasm', 'spatial.duckdb_extension.wasm', 'parquet.duckdb_extension.wasm', 'json.duckdb_extension.wasm', 'excel.duckdb_extension.wasm', 'sqlite_scanner.duckdb_extension.wasm', 'fts.duckdb_extension.wasm', 'h3.duckdb_extension.wasm', ...OPTIONAL]) {
+    for (const name of ['duckdb-browser-base.worker.js', 'duckdb-base.wasm', 'spatial.duckdb_extension.wasm', 'parquet.duckdb_extension.wasm', 'json.duckdb_extension.wasm', 'excel.duckdb_extension.wasm', 'sqlite_scanner.duckdb_extension.wasm', 'fts.duckdb_extension.wasm', 'h3.duckdb_extension.wasm', ...OPTIONAL]) {
       assert.ok(files.some((f) => /^[0-9a-f]{64}-/.test(f) && f.endsWith(`-${name}`)), `${name} is kept (${files.join(', ')})`)
     }
     const before = downloaded.length
@@ -54,13 +54,13 @@ suite('Spec 008: the engine’s local copy in VS Code', () => {
     await openAndWaitReady(FIXTURE)
     await waitForPrefetch()
     const { dir } = await engine()
-    const wasm = fs.readdirSync(dir).find((f) => f.endsWith('-duckdb-eh.wasm'))!
+    const wasm = fs.readdirSync(dir).find((f) => f.endsWith('-duckdb-base.wasm'))!
     await vscode.commands.executeCommand('workbench.action.closeAllEditors')
     fs.writeFileSync(path.join(dir, wasm), 'damaged')
     const before = (await engine()).downloaded.length
     await openAndWaitReady(FIXTURE)
     const after = await engine()
-    assert.deepStrictEqual(after.downloaded.slice(before), ['duckdb-eh.wasm'])
+    assert.deepStrictEqual(after.downloaded.slice(before), ['duckdb-base.wasm'])
     assert.ok(fs.statSync(path.join(dir, wasm)).size > 30_000_000, 'the copy is whole again')
     await vscode.commands.executeCommand('workbench.action.closeAllEditors')
   })

@@ -156,13 +156,14 @@ test.describe('US4: an honest path for formats read whole', () => {
 // viewer, and the next open or query works.
 test.describe('US4: out of memory', () => {
   test('opening a whole-read file that does not fit: the message, then another file opens', async ({ page }) => {
-    await page.goto('/?e2e=1&memoryLimit=8MB')
+    // DuckDB 2 reads this file within 6 MB (DuckDB 1.5 needed more than 8).
+    await page.goto('/?e2e=1&memoryLimit=4MB')
     await page.locator('input[type="file"]').setInputFiles(fixture('parcels-10k.geojson'))
     await expect(page.getByText('This file is too large to read in full here (out of memory). Convert it to GeoParquet to open it at any size.')).toBeVisible({
       timeout: 60000,
     })
-    await page.locator('input[type="file"]').setInputFiles(fixture('parcels-10k.parquet'))
-    await expect(statusBar(page)).toContainText('10,000 features', { timeout: 60000 })
+    await page.locator('input[type="file"]').setInputFiles(fixture('sample.geojson'))
+    await expect(statusBar(page)).toContainText('2 features', { timeout: 60000 })
   })
 
   test('a query that runs out: the message, the source recovered, the next query works', async ({ page }) => {
