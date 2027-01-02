@@ -63,13 +63,16 @@ function usefulSuggestion(hint: string, message: string): boolean {
   return levenshtein(name, suggested.toLowerCase()) <= Math.max(2, Math.ceil(name.length / 3))
 }
 
+/** DuckDB's own text for an old-style lambda recommends a setting, which the locked configuration refuses. */
+const OLD_LAMBDA = /^Deprecated lambda arrow \(->\) detected\..*$/
+
 export function parseEngineError(raw: string, ctx: ErrorContext): EngineErrorInfo {
   const unwrapped = unwrapJson(raw)
   const text = unwrapped.text.replace(/\r\n/g, '\n').trim()
   const lines = text.split('\n')
   const head = /^([A-Za-z][A-Za-z ]*?) Error: (.*)$/.exec(lines[0])
   const kind = head ? head[1] : 'Error'
-  const message = head ? head[2] : lines[0]
+  const message = (head ? head[2] : lines[0]).replace(OLD_LAMBDA, "The engine (DuckDB 2) no longer accepts x -> x + 1. Write lambda x: x + 1.")
 
   // Hints: everything between the first line and the first LINE block.
   const hints: string[] = []

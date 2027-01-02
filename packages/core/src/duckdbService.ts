@@ -229,7 +229,7 @@ export const SOURCE_DIR = '/se-source/'
  * - No more extension loading.
  * - Configuration locked, so none of this can be SET back.
  * Verified on DuckDB-WASM 1.32.0 (DuckDB v1.4.3), again on 1.33.1-dev65.0 (v1.5.6,
- * spec 010: the lockdown tests pass unchanged): spatial stays usable, and
+ * spec 010) and on 1.33.1-dev136.0 (v2.0.1), where the lockdown tests pass unchanged: spatial stays usable, and
  * GDAL can still probe sibling files (`/se-source/name.*`) for shapefiles.
  * Order matters: allowed_directories must be set before access is disabled,
  * and both before the configuration is locked.

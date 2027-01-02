@@ -52,8 +52,7 @@ suite('Spec 017: grid cells (H3 and A5) in VS Code', () => {
   test('the A5 bin runs in the webview too', async function () {
     this.timeout(120000)
     await openAndWait('crashes.geojson')
-    // DuckDB's server replaced the pinned A5 file by one the engine cannot link (October 2026): refused by its hash, the
-    // app goes on without A5. Only a profile that kept the original has it.
+    // A5 has no working build for DuckDB 2 yet, so none is pinned and none is kept.
     const { dir } = (await vscode.commands.executeCommand('spatialExplorer._getEngineDownloads')) as { dir: string }
     if (!fs.readdirSync(dir).some((f) => f.endsWith('-a5.duckdb_extension.wasm'))) this.skip()
     const s = await run(bin('a5', 9))

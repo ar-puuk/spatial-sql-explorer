@@ -645,7 +645,7 @@ async function createLayerViews(conn: AsyncDuckDBConnection, path: string, layer
     const name = names.layers.get(l.name)
     if (l === active || !name) continue
     // DuckDB 1.5's ST_Read returns GDAL's synthetic OGC_FID; `layer` drops it (openWhole), and so do these.
-    await conn.query(`CREATE OR REPLACE VIEW ${name} AS SELECT COLUMNS(c -> c <> 'OGC_FID') FROM ${readers.get(l.name) ?? readLayerSql(path, l.name)}`)
+    await conn.query(`CREATE OR REPLACE VIEW ${name} AS SELECT COLUMNS(lambda c: c <> 'OGC_FID') FROM ${readers.get(l.name) ?? readLayerSql(path, l.name)}`)
   }
 }
 

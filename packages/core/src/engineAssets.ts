@@ -11,7 +11,7 @@ export type ExtensionName = keyof typeof assets.extensions.files
 
 /** Where engine files come from: the pinned CDNs, or (tests) a local mirror with the same paths and the same hashes. */
 export interface EngineSource {
-  /** e.g. `/engine-mirror`: `https://cdn.jsdelivr.net/npm/…` → `<mirror>/npm/…`, `https://extensions.duckdb.org/…` → `<mirror>/extensions/…`, `https://community-extensions.duckdb.org/…` → `<mirror>/community-extensions/…`, `https://duckdb-extensions.query.farm/…` → `<mirror>/query-farm/…`. */
+  /** e.g. `/engine-mirror`: `https://cdn.jsdelivr.net/npm/…` → `<mirror>/npm/…`, `https://extensions.duckdb.org/…` → `<mirror>/extensions/…`, `https://community-extensions.duckdb.org/…` → `<mirror>/community-extensions/…`. */
   mirror?: string
   /** The host's local copy (offline after first use); without it, every start downloads. */
   host?: Pick<HostAdapter, 'engineFile' | 'pruneEngineFiles'>
@@ -24,7 +24,10 @@ export function engineHashes(): string[] {
   return [assets.duckdb.worker.sha256, assets.duckdb.wasm.sha256, assets.sqljs.wasm.sha256, ...Object.values(assets.extensions.files).map((f) => f.sha256), ...Object.values(assets.gdal.files).map((f) => f.sha256), ...Object.values(assets.raster).map((f) => f.sha256)]
 }
 
-const CDN_HOSTS = ['cdn.jsdelivr.net', 'extensions.duckdb.org', 'community-extensions.duckdb.org', 'duckdb-extensions.query.farm']
+const CDN_HOSTS = ['cdn.jsdelivr.net', 'extensions.duckdb.org', 'community-extensions.duckdb.org']
+
+/** Whether this version pins a file for the extension at all (A5 has none that works with DuckDB 2 yet). */
+export const isExtensionPinned = (name: string): boolean => name in assets.extensions.files
 
 export function engineUrl(url: string, source: EngineSource = {}): string {
   if (!source.mirror) return url
@@ -33,7 +36,6 @@ export function engineUrl(url: string, source: EngineSource = {}): string {
     .replace('https://cdn.jsdelivr.net/', `${m}/`)
     .replace('https://extensions.duckdb.org/', `${m}/extensions/`)
     .replace('https://community-extensions.duckdb.org/', `${m}/community-extensions/`)
-    .replace('https://duckdb-extensions.query.farm/', `${m}/query-farm/`)
 }
 
 /** The engine could not be downloaded, or a download didn't match its recorded hash. */

@@ -25,18 +25,16 @@ test('a tampered extension is refused too', async ({ page }) => {
   await expect(page.getByText(/refused to run its SQL engine: spatial extension .* does not match the expected file/)).toBeVisible({ timeout: 60000 })
 })
 
-// October 2026: DuckDB's server replaced the pinned A5 file by one this engine cannot link.
+// A5 has no working build for DuckDB 2 yet.
 test('without the A5 extension files still open, and Bin into cells offers H3 and says why', async ({ page }) => {
   test.setTimeout(120000)
-  await page.route('**/engine-mirror/query-farm/*/wasm_eh/a5.duckdb_extension.wasm', (route) =>
-    route.fulfill({ body: Buffer.from('another build'), contentType: 'application/wasm' })
-  )
+  test.skip(HAS_A5, 'A5 is pinned again')
   await openFile(page, fixture('crashes.geojson'))
   await page.getByRole('button', { name: 'Bin into cells…' }).click()
   const dialog = page.getByRole('dialog', { name: 'Bin into cells' })
   await expect(dialog.getByRole('radio', { name: 'H3' })).toHaveAttribute('data-state', 'on')
   await expect(dialog.getByRole('radio', { name: 'A5' })).toBeDisabled()
-  await expect(dialog.getByText('A5 is not available: its extension could not be loaded.')).toBeVisible()
+  await expect(dialog.getByText('A5 is temporarily disabled: there is no working build of it for the new engine yet.')).toBeVisible()
   await dialog.getByRole('button', { name: 'Keep', exact: true }).click()
   await expect(dialog).toBeHidden()
   await expect(status(page)).toContainText('rows')

@@ -3,7 +3,7 @@
   // brings the old query back) and, while the result would be small, the map previews it as they change. Not a modal: the map has to stay visible and clickable, so
   // it floats over its top left corner. Esc cancels (and puts everything back), Enter keeps the bin.
   import { onDestroy, onMount, tick } from 'svelte'
-  import { GRID_SYSTEMS, getGridSystem, resolutionChoices, usableRange, type BinMeasureKind, MAX_SMOOTH_RINGS, SMOOTH_WARN_RINGS, diskSize } from '@spatial-explorer/core'
+  import { GRID_SYSTEMS, getGridSystem, resolutionChoices, usableRange, type BinMeasureKind, MAX_SMOOTH_RINGS, SMOOTH_WARN_RINGS, diskSize, isExtensionPinned } from '@spatial-explorer/core'
   import Icon from './Icon.svelte'
   import Segmented from './kit/Segmented.svelte'
   import Select from './kit/Select.svelte'
@@ -105,7 +105,7 @@
 
   <div class="body">
     {#if noEngine}
-      <p class="notice" role="status"><Icon name="info" size={14} /><span>The H3 and A5 grids could not be loaded. They download once, so the first start needs a connection.</span></p>
+      <p class="notice" role="status"><Icon name="info" size={14} /><span>The grids could not be loaded. They download once, so the first start needs a connection.</span></p>
     {:else}
       <div class="field">
         <span class="label" id="bin-system">Grid</span>
@@ -118,7 +118,7 @@
           />
           <p class="hint">{system.summary}</p>
           {#each GRID_SYSTEMS.filter((s) => !bin.support[s.id]) as missing (missing.id)}
-            <p class="hint">{missing.label} is not available: its extension could not be loaded.</p>
+            <p class="hint">{isExtensionPinned(missing.id) ? `${missing.label} is not available: its extension could not be loaded.` : `${missing.label} is temporarily disabled: there is no working build of it for the new engine yet.`}</p>
           {/each}
         </div>
       </div>

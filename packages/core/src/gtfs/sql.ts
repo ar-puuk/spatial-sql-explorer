@@ -118,7 +118,7 @@ export function servedTableSql(inv: GtfsInventory): string {
   return `CREATE OR REPLACE TABLE ${GTFS_SERVED_TABLE} AS
     WITH hits AS (SELECT DISTINCT t.route_id, trim(st.stop_id) AS stop_id FROM ${csv('stop_times')} st JOIN ${csv('trips')} t ON trim(st.trip_id) = t.trip_id)
     SELECT h.stop_id,
-           string_agg(DISTINCT coalesce(nullif(r.route_short_name, ''), nullif(r.route_long_name, ''), r.route_id), ', ') AS routes,
+           string_agg(DISTINCT coalesce(nullif(r.route_short_name, ''), nullif(r.route_long_name, ''), r.route_id), ', ' ORDER BY coalesce(nullif(r.route_short_name, ''), nullif(r.route_long_name, ''), r.route_id)) AS routes,
            count(*)::BIGINT AS route_count,
            min(nullif(r.route_color, '')) AS route_color
     FROM hits h JOIN ${completed(inv, 'routes')} r USING (route_id) GROUP BY h.stop_id`

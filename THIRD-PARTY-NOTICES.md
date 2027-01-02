@@ -3745,10 +3745,6 @@ They are listed for transparency and attribution.
   - **h3** (Apache-2.0; H3 hexagonal grid, Uber's H3 library is Apache-2.0), a
     community extension from `community-extensions.duckdb.org`.
     https://github.com/isaacbrodsky/h3-duckdb
-  - **a5** (Apache-2.0; A5 equal-area pentagonal grid, by Query.Farm), a
-    community extension from `community-extensions.duckdb.org`. Its start-up
-    report to Query.Farm is blocked, so it sends nothing.
-    https://github.com/query-farm/a5
 - **sql.js WebAssembly** (MIT, see above), from `cdn.jsdelivr.net`.
 - **gdal3.js 2.8.1** (LGPL-2.1-or-later; GDAL 3.8.4 compiled to WebAssembly, by
   Buğra Sarı), from `cdn.jsdelivr.net`: its browser build (web app) or Node

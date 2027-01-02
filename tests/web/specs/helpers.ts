@@ -10,11 +10,11 @@ export const FIXTURES = path.resolve(__dirname, '../../vscode-ext/fixtures')
 export const fixture = (name: string): string => path.join(FIXTURES, name)
 
 /**
- * The A5 file the engine is pinned to was replaced on DuckDB's server by one that does not link with this engine
- * (October 2026), so only a machine that kept the original has it in its test mirror.
+ * A5 has no working build for DuckDB 2 yet, so none is pinned and its tests are skipped. They run again once
+ * engineAssets.json has one.
  */
-export const HAS_A5 = fs.existsSync(path.resolve(__dirname, '../../../scripts/.engine-cache/mirror/query-farm/v2.0.1/wasm_eh/a5.duckdb_extension.wasm'))
-export const needsA5 = (): void => test.skip(!HAS_A5, 'the pinned A5 extension is not in the test mirror')
+export const HAS_A5 = 'a5' in JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../packages/core/src/engineAssets.json'), 'utf8')).extensions.files
+export const needsA5 = (): void => test.skip(!HAS_A5, 'no A5 extension is pinned')
 
 /** Opens a file in the web app and waits until its data is drawn. Basemap requests get a stub style (no network). */
 export async function openFile(page: Page, file: string | string[], search = ''): Promise<void> {

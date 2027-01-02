@@ -92,7 +92,7 @@ export function placeholderViewSql(sqlName: string, layer: GdbLayerInfo): string
  */
 export function convertedViewSql(sqlName: string, path: string, spatial = true): string {
   const dropped = spatial ? `c <> 'OGC_FID'` : `c NOT IN ('OGC_FID', 'geom')`
-  return `CREATE OR REPLACE VIEW ${sqlName} AS SELECT COLUMNS(c -> ${dropped}) FROM ST_Read(${quoteLiteral(path)})`
+  return `CREATE OR REPLACE VIEW ${sqlName} AS SELECT COLUMNS(lambda c: ${dropped}) FROM ST_Read(${quoteLiteral(path)})`
 }
 
 /**

@@ -9,6 +9,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0] - 2027-01-01 (pre-release)
+
+A pre-release (odd minor version, published with the pre-release flag) that moves the SQL engine from DuckDB 1.5 to **DuckDB 2.0.1**. The stable version stays 1.3.4, and the web app stays on it too. Switch back at any time with **Switch to Release Version** in the Extensions view.
+
+### Changed
+
+- **The SQL engine is DuckDB 2.0.1**, with the spatial, Parquet, JSON, Excel, SQLite, full-text search and H3 extensions built for it. The first start downloads the new engine files once (the spatial extension is now 28 MB, was 24 MB); after that it works offline as before. Every file is still pinned and checked against its recorded hash.
+- **Lambdas in your own SQL need the new form.** DuckDB 2 refuses `list_transform(l, x -> x + 1)`; write `list_transform(l, lambda x: x + 1)`. The error message says so. Queries Spatial Explorer wrote into the editor for you in an earlier version (Bin into cells with H3, for example) need the same change, or can be made again.
+- **The routes listed for a GTFS stop** are always in the same order.
+
+### Temporarily disabled
+
+- **The A5 grid in Bin into cells.** There is no A5 extension that works with DuckDB 2 in the browser engine yet: the one its publisher offers loads, but every A5 function we tried fails. The A5 button is greyed out and says so, and SQL that calls `a5_…` functions does not run. This also applies to installations that still had A5 in 1.3.4. H3 is not affected. A5 comes back when a working build is published.
+
 ## [1.3.4] - 2027-01-01
 
 ### Security

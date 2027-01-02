@@ -109,6 +109,12 @@ describe('parseEngineError: streaming-API JSON errors', () => {
   })
 })
 
+it('an old-style lambda says how to write it, not to change a setting the lockdown refuses', () => {
+  const raw = "Binder Error: Deprecated lambda arrow (->) detected. Please transition to the new lambda syntax, i.e.., lambda x, i: x + i, before DuckDB's next release. Use SET lambda_syntax='ENABLE_SINGLE_ARROW' to revert to the deprecated behavior. For more information, see https://duckdb.org/docs/current/sql/functions/lambda.html."
+  const info = parseEngineError(raw, { editorText: 'SELECT 1', statementOffset: 0, ctasLineOffset: 1 })
+  expect(info.message).toBe('The engine (DuckDB 2) no longer accepts x -> x + 1. Write lambda x: x + 1.')
+})
+
 // Spec 007 T051 (FR-014): out-of-memory errors at each stage.
 import { isOutOfMemory, memoryLimitLabel, OutOfMemoryError, outOfMemoryMessage } from '@spatial-explorer/core'
 

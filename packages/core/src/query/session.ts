@@ -2117,7 +2117,7 @@ export class QuerySession {
     if (!target) return plan
     const ids = plan.scope === 'selected' && selection ? selectionPredicate(selection) : null
     const rel = ids ? `(SELECT * FROM ${target.relation} WHERE ${ids})` : this.narrowed(target.relation)
-    const select = plan.select === '*' ? "COLUMNS(c -> NOT starts_with(c, '__se_'))" : plan.select
+    const select = plan.select === '*' ? "COLUMNS(lambda c: NOT starts_with(c, '__se_'))" : plan.select
     return { ...plan, sql: `SELECT ${select} FROM ${rel}` }
   }
 
