@@ -143,7 +143,17 @@ test('SC-005: Cancel ends any open within 3 s (GeoParquet, FlatGeobuf, 325 MB Ge
     }
     await page.waitForTimeout(after)
     const t0 = Date.now()
-    await cancel.click().catch(() => {})
+    // The open can end between the wait and the click: then the file is open, and there is nothing to cancel.
+    const clicked = await cancel.click({ timeout: 2000 }).then(
+      () => true,
+      () => false
+    )
+    if (!clicked) {
+      expect(label, 'Cancel could not be clicked').not.toBe('GeoJSON')
+      await expect(statusBar(page), `${label}: Cancel could not be clicked, and not open either`).toContainText('features', { timeout: 1000 })
+      out[label] = -1
+      continue
+    }
     await expect(page.getByText('Drag a geospatial file here')).toBeVisible({ timeout: 3000 })
     out[label] = Date.now() - t0
   }
@@ -163,11 +173,12 @@ test('SC-006: a 325 MB GeoJSON is announced; out of memory ends in the message a
   await expect(statusBar(page)).toContainText('444,445', { timeout: 120000 })
   results.sc006_geojson325MB = { announced: true, openMs: Date.now() - t0 }
 
-  await page.goto('/?e2e=1&memoryLimit=64MB&wholeThreshold=2000000000')
+  // DuckDB 2 opens this file within 64 MB (DuckDB 1.5 ran out).
+  await page.goto('/?e2e=1&memoryLimit=4MB&wholeThreshold=2000000000')
   await page.locator('input[type="file"]').setInputFiles(file)
   await expect(page.getByText('This file is too large to read in full here (out of memory).')).toBeVisible({ timeout: 120000 })
-  await page.locator('input[type="file"]').setInputFiles(fixture('parcels-10k.parquet'))
-  await expect(statusBar(page)).toContainText('10,000 features', { timeout: 60000 })
+  await page.locator('input[type="file"]').setInputFiles(fixture('sample.geojson'))
+  await expect(statusBar(page)).toContainText('2 features', { timeout: 60000 })
   results.sc006_outOfMemory = 'message shown; next open worked'
 })
 

@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.5.0] - 2027-01-01 (pre-release)
 
-A pre-release (odd minor version, published with the pre-release flag) that moves the SQL engine from DuckDB 1.5 to **DuckDB 2.0.1**. The stable version stays 1.3.4, and the web app stays on it too. Switch back at any time with **Switch to Release Version** in the Extensions view.
+A pre-release (odd minor version, published with the pre-release flag) that moves the SQL engine from DuckDB 1.5 to **DuckDB 2.0.1**. The stable version stays 1.3.4, and the web app stays on it too. Go back with **Switch to Release Version** in the Extensions view (read the note on A5 below first).
 
 ### Changed
 
@@ -21,7 +21,7 @@ A pre-release (odd minor version, published with the pre-release flag) that move
 
 ### Temporarily disabled
 
-- **The A5 grid in Bin into cells.** There is no A5 extension that works with DuckDB 2 in the browser engine yet: the one its publisher offers loads, but every A5 function we tried fails. The A5 button is greyed out and says so, and SQL that calls `a5_…` functions does not run. This also applies to installations that still had A5 in 1.3.4. H3 is not affected. A5 comes back when a working build is published.
+- **The A5 grid in Bin into cells.** There is no A5 extension that works with DuckDB 2 in the browser engine yet: the one its publisher offers loads, but every A5 function we tried fails. The A5 button is greyed out and says so, and SQL that calls `a5_…` functions does not run. This also applies to installations that still had A5 in 1.3.4, and **it cannot be undone there**: 1.5.0 replaces the kept engine files on its first start, and the old A5 file can no longer be downloaded, so going back to 1.3.4 does not bring A5 back. H3 is not affected. A5 comes back when a working build is published.
 
 ## [1.3.4] - 2027-01-01
 
